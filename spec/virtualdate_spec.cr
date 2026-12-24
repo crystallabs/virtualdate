@@ -4516,6 +4516,35 @@ describe "VirtualDate regressions from fuzzing" do
     vd.begin = VirtualTime.new(month: 4)
     VirtualDate::Scheduler.new([vd]).build(from, to).map(&.start).should eq starts
   end
+
+  it "matches the other rules on the asked zone's clock when a due rule has its own" do
+    from = Time.utc 2024, 1, 10
+    rule = VirtualTime.new(hour: 9, minute: 0, second: 0)
+    rule.location = Time::Location.load "America/New_York"
+    due = from + 14.hours
+
+    vd = VirtualDate.new
+    vd.due << rule
+    build = -> { VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start) }
+
+    # Regression: the omit rules were read on New York's clock, so the one that
+    # covers 14:00 UTC was missed and the one that covers 9:00 UTC applied
+    vd.omit = [VirtualTime.new(hour: 14)]
+    vd.on?(due).should be_false
+    build.call.should be_empty
+    vd.next_on(from).should_not eq due
+
+    vd.omit = [VirtualTime.new(hour: 9)]
+    vd.on?(due).should be_true
+    build.call.should eq [due]
+    vd.next_on(from).should eq due
+
+    # Asking on from an answer stays in the zone asked in
+    vd.omit.clear
+    vd.due << VirtualTime.new(hour: 16, minute: 0, second: 0)
+    following = vd.next_on(due - 1.minute).should_not be_nil
+    vd.next_on(following).should eq from + 16.hours
+  end
 end
 
 describe "VirtualDate::VERSION" do

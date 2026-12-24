@@ -459,6 +459,10 @@ class VirtualDate
     candidate = @due.compact_map { |vtime| next_match vtime, from }.min?
     return unless candidate
 
+    # A rule with a zone of its own answers in that zone, but the other rules
+    # are matched on the clock of the zone asked in
+    candidate = candidate.in from.location
+
     last = @end
     candidate unless last.is_a?(Time) && candidate > last
   end
@@ -1082,7 +1086,9 @@ class VirtualDate
         runs, cut = scan_due_rules vdate, from, to, granularity, budget
         starts = merge_runs(runs.reject { |(start, _)| start >= cut }, granularity)
 
-        return starts.first(max_candidates) if cut == to || starts.size >= max_candidates || budget >= MAX_RULE_ITERATIONS
+        # A rule with a zone of its own is scanned in that zone, but the vdate's
+        # other rules are matched on the clock of the window
+        return starts.first(max_candidates).map(&.in(from.location)) if cut == to || starts.size >= max_candidates || budget >= MAX_RULE_ITERATIONS
 
         budget *= 2
       end
