@@ -4189,6 +4189,22 @@ describe "VirtualDate regressions from fuzzing" do
     displaced.map(&.vdate.id).should eq ["late", "early"]
     listed.should be_empty
   end
+
+  it "measures a stretch on the clock of the rule's own zone" do
+    tokyo = Time::Location.load "Asia/Tokyo"
+    rule = VirtualTime.new(hour: 8..20)
+    rule.location = tokyo
+
+    # 08:00 UTC is 17:00 in Tokyo, where the stretch ends at 20:59:59
+    ending = VirtualDate::MatchRun.block_end rule, Time.utc(2024, 1, 15, 8)
+    ending.should eq Time.utc(2024, 1, 15, 12) - 1.nanosecond
+
+    # Regression: read off the UTC clock, the stretch ran to 20:59:59 UTC and
+    # swallowed the occurrence at 15:00
+    vd = VirtualDate.new
+    vd.due << rule << VirtualTime.new(hour: 15, minute: 0)
+    vd.next_on(Time.utc(2024, 1, 15, 5)).should eq Time.utc(2024, 1, 15, 15)
+  end
 end
 
 describe "VirtualDate::VERSION" do

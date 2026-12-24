@@ -552,6 +552,12 @@ class VirtualDate
     # instant of that hour. Where nothing finer than the date is named, the
     # stretch runs to the end of the day.
     def self.block_end(vtime : VirtualTime, at : Time, depth : Int32 = 0) : Time # ameba:disable Metrics/CyclomaticComplexity
+      # The fields below are read off `at`'s clock, so it has to be the clock
+      # the rule is matched on
+      if (zone = vtime.location) && at.location != zone
+        return block_end(vtime, at.in(zone), depth).in(at.location)
+      end
+
       last =
         if constrains?(vtime.nanosecond, 1_000_000_000)
           # Both name an offset within the same second rather than one nested
