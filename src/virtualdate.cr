@@ -1428,10 +1428,10 @@ class VirtualDate
 
       occurrence_starts(vdate, from, to, granularity, max_candidates).each do |base|
         start =
-          case r = vdate.resolve(base)
-          when Time then r    # Due but omitted; rescheduled by shift policy
-          when true then base # Due as asked
-          else           nil  # nil: not on (begin/end bounds), false: unschedulable
+          case r = vdate.strict_on?(base)
+          when Time::Span then offset?(base, r) # Due but omitted; rescheduled by shift policy
+          when true       then base             # Due as asked
+          else                 nil              # nil: not on (begin/end bounds), false: unschedulable
           end
 
         next unless start
@@ -1444,14 +1444,9 @@ class VirtualDate
 
         if (stagger = vdate.stagger) && vdate.parallel > 1
           vdate.parallel.times do |i|
-            t =
-              begin
-                start + stagger * i
-              rescue ArgumentError | OverflowError
-                # Off the end of the calendar, which is past the window
-                break
-              end
-            break if t >= to
+            # Off the end of the calendar is past the window as well
+            t = i.zero? ? start : offset?(start, stagger, i)
+            break if t.nil? || t >= to
             break if candidates.size >= max_candidates
 
             # The same two exemptions the placement guard makes: `shift = true`
@@ -1474,6 +1469,14 @@ class VirtualDate
       end
 
       candidates
+    end
+
+    # Returns `time` moved by `count` times `span`, or nil where that leaves
+    # the calendar.
+    private def offset?(time : Time, span : Time::Span, count : Int32 = 1) : Time?
+      time + span * count
+    rescue ArgumentError | OverflowError
+      nil
     end
 
     # Schedules a vdate, resolving conflicts by shifting forward (using vdate.shift when Time::Span),
@@ -1573,8 +1576,14 @@ class VirtualDate
         # time is to be kept, and starts that came straight from `#resolve`
         # have had the vdate's own omit policy applied already.
         if vdate.on.nil? && vdate.shift != true && vdate.omit_on? start
-          explanation.add "Shifted on from omitted time #{start} to #{start + shift_span}"
-          start += shift_span
+          shifted = offset? start, shift_span
+          unless shifted
+            explanation.add "Rejected: shifting #{start} by #{shift_span} leaves the calendar"
+            return nil
+          end
+
+          explanation.add "Shifted on from omitted time #{start} to #{shifted}"
+          start = shifted
           next
         end
 
@@ -1702,9 +1711,14 @@ class VirtualDate
         end
 
         # Equal priority or no decisive conflict → shift forward
-        explanation.add("Conflict unresolved; shifted forward by #{shift_span} to #{start + shift_span}")
+        shifted = offset? start, shift_span
+        unless shifted
+          explanation.add "Rejected: shifting #{start} by #{shift_span} leaves the calendar"
+          return nil
+        end
 
-        start += shift_span
+        explanation.add("Conflict unresolved; shifted forward by #{shift_span} to #{shifted}")
+        start = shifted
       end
     end
 

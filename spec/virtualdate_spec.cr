@@ -4280,6 +4280,38 @@ describe "VirtualDate regressions from fuzzing" do
     dep.duration = 3.hours
     scheduler.build(from, from + 3.days).map(&.vdate.id).should eq ["dep", "task"]
   end
+
+  it "rejects an occurrence moved off the calendar rather than raising" do
+    from = Time.utc 2024, 1, 1
+    build = ->(vdates : Array(VirtualDate)) do
+      VirtualDate::Scheduler.new(vdates).build(from, from + 1.day).map(&.vdate.id)
+    end
+
+    first = VirtualDate.new "first"
+    first.due << VirtualTime.new(hour: 10, minute: 0)
+    first.duration = 1.hour
+
+    # Moving past a conflict
+    second = VirtualDate.new "second"
+    second.due << VirtualTime.new(hour: 10, minute: 0)
+    second.duration = 1.hour
+    second.shift = 3_000_000.days
+    build.call([first, second]).should eq ["first"]
+
+    # Moving past an omitted dependency floor
+    third = VirtualDate.new "third"
+    third.due << VirtualTime.new(hour: 9, minute: 0)
+    third.omit << VirtualTime.new(hour: 11)
+    third.shift = 3_000_000.days
+    third.depends_on << first
+    build.call([first, third]).should eq ["first"]
+
+    # An `on` override
+    fourth = VirtualDate.new "fourth"
+    fourth.due << VirtualTime.new(hour: 10, minute: 0)
+    fourth.on = 3_000_000.days
+    build.call([fourth]).should be_empty
+  end
 end
 
 describe "VirtualDate::VERSION" do
