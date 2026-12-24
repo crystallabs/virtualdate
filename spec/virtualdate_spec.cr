@@ -4425,6 +4425,27 @@ describe "VirtualDate regressions from fuzzing" do
     stamp = (from + 10.hours).to_unix
     unfold_ics(ics).select(&.starts_with?("UID:")).should eq ["UID:-#{stamp}@virtualdate", "UID:-#{stamp}-2@virtualdate"]
   end
+
+  it "keeps both the dependencies loaded by id and those added in code" do
+    from = Time.utc 2024, 1, 1
+    first = VirtualDate.new "first"
+    first.due << VirtualTime.new(hour: 8, minute: 0)
+    second = VirtualDate.new "second"
+    second.due << VirtualTime.new(hour: 9, minute: 0)
+    second.duration = 4.hours
+
+    task = VirtualDate.from_yaml "{id: task, depends_on: [first]}"
+    task.due << VirtualTime.new(hour: 7, minute: 0)
+    task.flags << "other"
+    task.depends_on << second
+
+    # Regression: only the one added in code was saved, and only the one named
+    # by id was scheduled against
+    VirtualDate.from_yaml(task.to_yaml).depends_on_ids.sort.should eq ["first", "second"]
+    scheduled = VirtualDate::Scheduler.new([first, second, task]).build(from, from + 1.day)
+    scheduled.find!(&.vdate.same?(task)).start.should eq from + 13.hours
+    task.depends_on.map(&.id).sort!.should eq ["first", "second"]
+  end
 end
 
 describe "VirtualDate::VERSION" do

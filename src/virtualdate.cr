@@ -2361,7 +2361,8 @@ class VirtualDate
   def resolve_dependencies!(index : Hash(String, VirtualDate))
     return if @depends_on_ids.empty?
 
-    @depends_on = @depends_on_ids.map do |id|
+    # Joined to what was linked in code meanwhile, not put in its place
+    @depends_on |= @depends_on_ids.map do |id|
       index[id]? || raise ArgumentError.new("Unknown dependency '#{id}'")
     end
 
@@ -2389,12 +2390,12 @@ class VirtualDate
 
     # Dependencies built in code live in `#depends_on`, while ids read from
     # YAML stay in `#depends_on_ids` until `#resolve_dependencies!` links them
-    # up; whichever of the two holds them is written out. Deriving the ids here
+    # up; what either of the two holds is written out. Deriving the ids here
     # rather than assigning them keeps `#to_yaml` from altering the very object
     # it is serializing -- which it used to do, changing what a later
     # `Scheduler#build` made of the same vdate. No dependencies at all is the
     # field's default and is not worth a `depends_on: []` line in every vdate.
-    ids = @depends_on.empty? ? @depends_on_ids : @depends_on.map(&.id)
+    ids = @depends_on.map(&.id) | @depends_on_ids
     unless ids.empty?
       yaml.scalar "depends_on"
       ids.to_yaml yaml
