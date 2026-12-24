@@ -4348,6 +4348,31 @@ describe "VirtualDate regressions from fuzzing" do
     task.depends_on << blocker
     build.call.should eq from + 12.hours
   end
+
+  it "does not spend max_candidates outside an absolute begin and end" do
+    from = Time.utc 2024, 1, 1
+    vd = VirtualDate.new "hourly"
+    vd.due << VirtualTime.new(minute: 0)
+    vd.begin = from + 60.days
+
+    # Regression: the 1440 occurrences before `begin` used up the limit of 1000
+    starts = VirtualDate::Scheduler.new([vd]).build(from, from + 61.days).map(&.start)
+    starts.size.should eq 24
+    starts.first.should eq from + 60.days
+
+    # An occurrence already running at `begin` is still left out, also where
+    # `begin` falls between two of the matches that make it up
+    vd.due = [VirtualTime.new(hour: 8..12), VirtualTime.new(hour: 15, minute: [0, 1, 2])]
+    vd.begin = from + 10.hours
+    VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start).should eq [from + 15.hours]
+    vd.begin = from + 15.hours + 1.minute + 59.5.seconds
+    VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).should be_empty
+
+    # `end` is inclusive
+    vd.begin = nil
+    vd.end = from + 15.hours
+    VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start).should eq [from + 8.hours, from + 15.hours]
+  end
 end
 
 describe "VirtualDate::VERSION" do

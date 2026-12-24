@@ -1018,6 +1018,51 @@ class VirtualDate
       # No due rules means the vdate is always on; a single candidate at window start
       return [from] if vdate.due.empty?
 
+      return scan_occurrence_starts(vdate, from, to, granularity, max_candidates) unless vdate.on.nil?
+
+      bounded_occurrence_starts vdate, from, to, granularity, max_candidates
+    end
+
+    # Returns the occurrence starts in [from, to) that an absolute `#begin` and
+    # `#end` leave standing.
+    #
+    # Nothing outside the two is on. Scanning there anyway would spend
+    # `max_candidates` on occurrences that are all thrown out afterwards, and a
+    # vdate that begins late in the window could come out with none at all.
+    private def bounded_occurrence_starts(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32) : Array(Time)
+      last = vdate.end
+      to = last + 1.nanosecond if last.is_a?(Time) && last < to
+
+      first = vdate.begin
+      start = first.is_a?(Time) && first > from ? first.in(from.location) : from
+      return [] of Time if start >= to
+      return scan_occurrence_starts(vdate, from, to, granularity, max_candidates) if start == from
+
+      occurrence_starts_after_begin vdate, start, from, to, granularity, max_candidates
+    end
+
+    # Occurrence starts from an absolute `#begin` on, where that lies inside
+    # the window. An occurrence already running by then began before the vdate
+    # existed and is left out, though the scan, starting at `first`, takes what
+    # remains of it for an occurrence of its own.
+    private def occurrence_starts_after_begin(vdate : VirtualDate, first : Time, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32) : Array(Time)
+      budget = max_candidates == Int32::MAX ? max_candidates : max_candidates + 1
+      starts = scan_occurrence_starts vdate, first, to, granularity, budget
+
+      if (head = starts.first?) && head - first < granularity
+        since = {from, offset?(head, -granularity) || from}.max
+        running = vdate.due.any? do |vtime|
+          match = first_occurrence vtime, since
+          match && match < first
+        end
+        starts.shift if running
+      end
+
+      starts.first max_candidates
+    end
+
+    # Returns the occurrence starts in [from, to), whatever the vdate's bounds.
+    private def scan_occurrence_starts(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32) : Array(Time)
       # Each rule is scanned for the runs of contiguous matching time it covers,
       # as `{first, last}` pairs, and the runs of all of them are merged. A
       # rule that runs out of budget leaves its own answer complete only up to
