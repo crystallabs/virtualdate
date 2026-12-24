@@ -2494,7 +2494,7 @@ describe "VirtualDate – advanced scheduling" do
     low.due << VirtualTime.new(month: 5, day: 10, hour: 9, minute: 0)
     low.duration = 10.minutes
     low.shift = 1.hour
-    low.deadline = VirtualTime.new(day: 15)
+    low.deadline = VirtualTime.new(day: 15, hour: 9)
 
     # A fixed vdate that reaches the gap only after its dependency, and so
     # only after "a" is already in it -- and then displaces it
@@ -4658,6 +4658,48 @@ describe "VirtualDate regressions from fuzzing" do
     backup.duration = 30.minutes
     report.due = [VirtualTime.new(day: 1, hour: 8, minute: 30)]
     starts.call.should eq [from + 10.5.hours]
+  end
+
+  it "reads a deadline as the start of a time of day or the end of a date" do
+    from = Time.utc 2024, 1, 1
+    # Whether a vdate due on January 1 at 10:30 may take `duration`
+    fits = ->(deadline : VirtualTime, duration : Time::Span) do
+      vd = VirtualDate.new
+      vd.due << VirtualTime.new(month: 1, day: 1, hour: 10, minute: 30)
+      vd.duration = duration
+      vd.deadline = deadline
+      VirtualDate::Scheduler.new([vd]).build(from, from + 40.days).size == 1
+    end
+    # The longest duration that fits is the one given, to the nanosecond
+    allows = ->(deadline : VirtualTime, until_time : Time) do
+      longest = until_time - (from + 10.5.hours)
+      {fits.call(deadline, longest), fits.call(deadline, longest + 1.nanosecond)}.should eq({true, false})
+    end
+
+    # Regression: the fields the rule leaves open were taken from the
+    # occurrence, making this 17:30
+    allows.call VirtualTime.new(hour: 17), from + 17.hours
+    allows.call VirtualTime.new(hour: 16..17), from + 16.hours
+    allows.call VirtualTime.new(day: 2, hour: 9), from + 33.hours
+    # Already under way when the vdate is due, so the next one counts
+    allows.call VirtualTime.new(hour: 10), from + 34.hours
+    allows.call VirtualTime.new(hour: 10, minute: 30), from + 10.5.hours
+
+    # ... and this January 3 at 10:30
+    allows.call VirtualTime.new(day: 3), from + 3.days
+    allows.call VirtualTime.new(day: 1), from + 1.day
+    allows.call VirtualTime.new(day: 3..5), from + 5.days
+    allows.call VirtualTime.new(month: 1), from + 31.days
+
+    # In the rule's own zone, where it has one: 17:00 in Tokyo is 8:00 UTC
+    rule = VirtualTime.new hour: 17
+    rule.location = Time::Location.load "Asia/Tokyo"
+    allows.call rule, from + 32.hours
+
+    # A rule that always matches never comes to an end
+    fits.call(VirtualTime.new, 30.days).should be_true
+    fits.call(VirtualTime.new(hour: 0..23), 30.days).should be_true
+    fits.call(VirtualTime.new(year: 2023), 1.hour).should be_false
   end
 end
 

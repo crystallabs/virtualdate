@@ -166,7 +166,7 @@ Thus, altogether class `VirtualDate` has the following properties:
 - `clamp_to_begin`, whether the Scheduler starts an occurrence already running at an absolute `begin` at that `begin` (default: such an occurrence is dropped)
 - `id`, unique ID (string)
 - `depends_on`, list of vdates it depends on. Each occurrence waits for the occurrences of those that are due no later than itself, or for their first one if there are none
-- `deadline`, will fail to schedule if it can't complete before this
+- `deadline`, will fail to schedule if it can't complete before this. A VirtualTime naming a time of day (`hour: 17`) means the first such time once the vdate is due, 17:00 sharp; one naming only dates (`day: 15`) means the end of them
 
 If the 's list of due dates is empty, it is considered as always "on".
 If the item's list of omit dates is empty, it is considered as never omitted.

@@ -95,6 +95,10 @@ class VirtualDate
   property id : String
 
   # Hard deadline — vdate MUST finish before this time or fails scheduling
+  #
+  # A `VirtualTime` is resolved from the time an occurrence is due: one naming a
+  # time of day (`hour: 17`) to the first such time from there on, 17:00 sharp,
+  # and one naming only dates (`day: 15`) to the end of them.
   @[YAML::Field(converter: VirtualDate::VirtualTimeOrTimeConverter)]
   property deadline : VirtualTime::TimeOrVirtualTime? = nil
 
@@ -1507,6 +1511,57 @@ class VirtualDate
       scheduled
     end
 
+    # Returns the time by which an occurrence due at `due` has to finish under
+    # a `VirtualTime` deadline, or nil if the rule matches nothing from there on.
+    #
+    # A rule naming a time of day is a point in time: "17" is 17:00 sharp, the
+    # first one that comes at or after `due`, and not any minute up to 17:59.
+    # One naming only dates allows for the whole of them: "the 15th" is met
+    # until that day is over. For the latter this answers with the end of the
+    # first day only; see `#extend_deadline`.
+    private def resolve_deadline(deadline : VirtualTime, due : Time, horizon : Time) : Time?
+      return next_match_start(deadline, due, horizon) if names_clock? deadline
+
+      first = first_occurrence(deadline, due) || return
+      after_match(deadline, first) || horizon
+    end
+
+    # Carries the end of a deadline that names only dates on over the days that
+    # follow and match as well, as far as `finish` makes it matter.
+    private def extend_deadline(deadline : VirtualTime, ending : Time, finish : Time) : Time
+      while ending < finish
+        ending = after_match(deadline, ending) || break
+      end
+      ending
+    end
+
+    # Returns the first time at or after `from` at which `vtime` begins to
+    # match, passing over a stretch already under way. One that goes on until
+    # `horizon` is answered with a time past that, as nothing is due later.
+    private def next_match_start(vtime : VirtualTime, from : Time, horizon : Time) : Time?
+      before = offset? from, -1.nanosecond
+      return first_occurrence(vtime, from) unless before && vtime.matches?(before) && vtime.matches?(from)
+
+      ending = from
+      MAX_RUN_STEPS.times do
+        break if ending >= horizon
+
+        ending = after_match(vtime, ending) || return first_occurrence(vtime, ending)
+      end
+      ending
+    end
+
+    # Returns the instant after the stretch of matching time `time` is in, or
+    # nil if `time` does not match or the calendar ends with it.
+    private def after_match(vtime : VirtualTime, time : Time) : Time?
+      vtime.match_end(time).try { |ending| offset? ending, 1.nanosecond }
+    end
+
+    # Returns whether `vtime` says anything about the time of day.
+    private def names_clock?(vtime : VirtualTime) : Bool
+      {vtime.hour, vtime.minute, vtime.second, vtime.millisecond, vtime.nanosecond}.any? { |field| !field.nil? && field != true }
+    end
+
     # Walks the candidate forward to a start it can have. Occurrences it
     # displaces there are taken out of the agenda and left in `evicted`.
     # ameba:disable Metrics/CyclomaticComplexity
@@ -1533,27 +1588,21 @@ class VirtualDate
       # candidate came from. Resolving it afresh at each shifted start would
       # hand the vdate a new deadline every time it moved -- tomorrow's 17:00
       # once it had slipped past today's -- so it could never miss one.
-      # A rule naming no real time -- the 30th of February -- cannot be
-      # materialized. Every other `VirtualTime`-valued field tolerates one of
-      # those by simply never matching, and a deadline that can never arrive is
-      # a deadline the vdate can never meet.
       # It is `due` and not `start` that the pattern is resolved against: a
       # re-placement after displacement arrives with the start it lost, and a
       # dependent with the finish of its dependency. Resolving from there
       # would hold it to a different deadline than its occurrence had.
       due = candidate.due || origin
-      deadline_time =
-        case deadline = vdate.deadline
-        when Time
-          deadline
-        when VirtualTime
-          begin
-            deadline.to_time due
-          rescue ArgumentError
-            explanation.add "Rejected: deadline #{deadline} names no real time"
-            return nil
-          end
-        end
+      deadline = vdate.deadline
+      deadline_time = deadline.is_a?(VirtualTime) ? resolve_deadline(deadline, due, horizon) : deadline
+
+      # A rule naming no real time -- the 30th of February -- is one every other
+      # `VirtualTime`-valued field tolerates by simply never matching, and a
+      # deadline that can never arrive is one the vdate can never meet.
+      if deadline && deadline_time.nil?
+        explanation.add "Rejected: the deadline names no time from #{due} on"
+        return nil
+      end
 
       # Every step forward uses the vdate's own shift when it has a usable one.
       # A zero or negative shift would never get past a conflict (looping for
@@ -1653,6 +1702,10 @@ class VirtualDate
         scheduled = Scheduled.new(vdate, start, explanation, origin: origin, due: due, series: candidate.series)
 
         if deadline_time
+          if finish > deadline_time && deadline.is_a?(VirtualTime) && !names_clock?(deadline)
+            deadline_time = extend_deadline deadline, deadline_time, finish
+          end
+
           if finish > deadline_time
             explanation.add "Rejected: finish #{finish} exceeds hard deadline #{deadline_time}"
             return nil
