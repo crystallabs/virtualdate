@@ -4545,6 +4545,34 @@ describe "VirtualDate regressions from fuzzing" do
     following = vd.next_on(due - 1.minute).should_not be_nil
     vd.next_on(following).should eq from + 16.hours
   end
+
+  it "displaces a lower-priority vdate where that is enough, whatever else overlaps" do
+    from = Time.utc 2024, 1, 1
+    make = ->(id : String, priority : Int32) do
+      vd = VirtualDate.new id
+      vd.due << VirtualTime.new(hour: 9, minute: 0)
+      vd.duration = 1.hour
+      vd.parallel = 2
+      vd.priority = priority
+      vd.flags << "f"
+      vd
+    end
+    wall = make.call "wall", 0
+    wall.fixed = true
+    low = make.call "low", 1
+    high = make.call "high", 5
+
+    # Placed after the other two only because it has a dependency
+    dep = VirtualDate.new "dep"
+    dep.due << VirtualTime.new(hour: 7, minute: 0)
+    high.depends_on << dep
+
+    # Regression: "high" met the fixed vdate first and yielded to it, though
+    # there was room beside it once "low" gave way
+    scheduled = VirtualDate::Scheduler.new([wall, low, high, dep]).build(from, from + 1.day)
+    scheduled.to_h { |entry| {entry.vdate.id, entry.start.hour} }
+      .should eq({"dep" => 7, "wall" => 9, "high" => 9, "low" => 10})
+  end
 end
 
 describe "VirtualDate::VERSION" do

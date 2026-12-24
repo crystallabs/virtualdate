@@ -1597,6 +1597,13 @@ class VirtualDate
       placed
     end
 
+    # Returns whether `vdate` may take the place of the already placed `other`.
+    private def displaceable?(other : VirtualDate, vdate : VirtualDate, depended_upon : Set(VirtualDate)) : Bool
+      return false if other.fixed? || depended_upon.includes?(other)
+
+      vdate.fixed? || vdate.priority > other.priority
+    end
+
     # Returns the occurrences in `evicted` to the agenda, and empties the list.
     private def reinstate(evicted : Array(Scheduled), agenda : Agenda) : Nil
       evicted.each { |entry| agenda.reinstate entry }
@@ -1763,7 +1770,13 @@ class VirtualDate
         # Conflict exists. Only vdates competing for the same parallelism slots
         # (sharing an effective flag group) count; an unrelated overlapping vdate
         # can run in parallel and must not be displaced or yielded to.
-        conflict = agenda.first_overlapping(start, finish) { |i| shares_flag_group?(vdate, i.vdate) }
+        #
+        # One this vdate may displace is dealt with first, since with it gone
+        # the rest may be within the parallelism limits. If they are not, it is
+        # put back once this vdate moves on.
+        conflict =
+          agenda.first_overlapping(start, finish) { |i| shares_flag_group?(vdate, i.vdate) && displaceable?(i.vdate, vdate, depended_upon) } ||
+            agenda.first_overlapping(start, finish) { |i| shares_flag_group?(vdate, i.vdate) }
 
         # Fixed vdate rules
         if conflict
