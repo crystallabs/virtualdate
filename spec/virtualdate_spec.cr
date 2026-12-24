@@ -4495,6 +4495,27 @@ describe "VirtualDate regressions from fuzzing" do
     left.should eq ["low", "wall"]
     displaced.should be_empty
   end
+
+  it "does not let omitted occurrences use up max_candidates" do
+    from = Time.utc 2024, 1, 1
+    to = Time.utc 2024, 4, 2
+    vd = VirtualDate.new
+    vd.due << VirtualTime.new(minute: 0)
+    vd.omit << VirtualTime.new(month: 1..3)
+    vd.shift = nil
+
+    # Regression: the first 1000 hours of the year, omitted one and all, were
+    # the only ones looked at
+    starts = VirtualDate::Scheduler.new([vd]).build(from, to).map(&.start)
+    starts.size.should eq 24
+    starts.first.should eq Time.utc(2024, 4, 1)
+    VirtualDate::Scheduler.new([vd]).build(from, to, max_candidates: 5).map(&.start).should eq starts.first(5)
+
+    # The same for a `begin` that is a pattern
+    vd.omit.clear
+    vd.begin = VirtualTime.new(month: 4)
+    VirtualDate::Scheduler.new([vd]).build(from, to).map(&.start).should eq starts
+  end
 end
 
 describe "VirtualDate::VERSION" do

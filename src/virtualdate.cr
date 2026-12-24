@@ -1472,12 +1472,35 @@ class VirtualDate
     # - Shift due to conflicts
     #
     # - Returns a bounded list of concrete Time values wrapped as objects
-    # ameba:disable Metrics/CyclomaticComplexity
     private def generate_candidates(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32) : Array(Candidate)
+      # `max_candidates` limits what comes out, not what is looked at: with
+      # occurrences that are omitted or out of bounds counted as well, enough
+      # of those early in the window would hide every good one after them. So
+      # where some fell out, more are asked for.
+      limit = max_candidates
+
+      loop do
+        bases = occurrence_starts vdate, from, to, granularity, limit
+        candidates = candidates_from bases, vdate, from, to, max_candidates
+        return candidates if candidates.size >= max_candidates || bases.size < limit || limit >= MAX_OCCURRENCES
+
+        limit = {limit * 4, MAX_OCCURRENCES}.min
+      end
+    end
+
+    # Most occurrences `#generate_candidates` looks through for ones that are
+    # on, unless `max_candidates` itself asks for more. Well short of
+    # `MAX_RULE_ITERATIONS`, so that looking further does not raise.
+    MAX_OCCURRENCES = MAX_RULE_ITERATIONS // 4
+
+    # Returns the candidates that the occurrences starting at `bases` make, at
+    # most `max_candidates` of them.
+    # ameba:disable Metrics/CyclomaticComplexity
+    private def candidates_from(bases : Array(Time), vdate : VirtualDate, from : Time, to : Time, max_candidates : Int32) : Array(Candidate)
       candidates = [] of Candidate
       seen_starts = Set(Time).new
 
-      occurrence_starts(vdate, from, to, granularity, max_candidates).each do |base|
+      bases.each do |base|
         start =
           case r = vdate.strict_on?(base)
           when Time::Span then offset?(base, r) # Due but omitted; rescheduled by shift policy
