@@ -1552,8 +1552,48 @@ class VirtualDate
 
     # :ditto: against an `Agenda`, which `#build` keeps for the whole pass
     # rather than having one indexed afresh for every candidate.
-    # ameba:disable Metrics/CyclomaticComplexity
+    #
+    # What the candidate displaces stays displaced only if the candidate is
+    # placed where it did so; otherwise the slot was never needed.
     private def place(candidate : Candidate, agenda : Agenda, *, horizon : Time, depended_upon : Set(VirtualDate), displaced : Array(Scheduled)?, origin : Time? = nil) : Scheduled?
+      evicted = [] of Scheduled
+      placed = find_place candidate, agenda, evicted, horizon: horizon, depended_upon: depended_upon, origin: origin
+
+      if placed
+        displaced.concat evicted if displaced
+      else
+        reinstate evicted, agenda
+      end
+
+      placed
+    end
+
+    # Returns the occurrences in `evicted` to the agenda, and empties the list.
+    private def reinstate(evicted : Array(Scheduled), agenda : Agenda) : Nil
+      evicted.each { |entry| agenda.reinstate entry }
+      evicted.clear
+    end
+
+    # Closes the explanation of an occurrence that got its place: what it
+    # displaced there, then the verdict.
+    private def settle(scheduled : Scheduled, evicted : Array(Scheduled), verdict : String) : Scheduled
+      evicted.each do |entry|
+        scheduled.explanation.add(
+          if scheduled.fixed?
+            "Displaced movable vdate #{entry.vdate.id} because this vdate is fixed"
+          else
+            "Displaced lower-priority vdate #{entry.vdate.id} (priority #{entry.vdate.priority})"
+          end
+        )
+      end
+      scheduled.explanation.add verdict
+      scheduled
+    end
+
+    # Walks the candidate forward to a start it can have. Occurrences it
+    # displaces there are taken out of the agenda and left in `evicted`.
+    # ameba:disable Metrics/CyclomaticComplexity
+    private def find_place(candidate : Candidate, agenda : Agenda, evicted : Array(Scheduled), *, horizon : Time, depended_upon : Set(VirtualDate), origin : Time?) : Scheduled?
       vdate = candidate.vdate
       start = candidate.start
       duration = vdate.duration
@@ -1613,6 +1653,7 @@ class VirtualDate
         if start != previous_start
           previous_start = start
           shifts += 1
+          reinstate evicted, agenda
 
           if shifts > max_shifts
             explanation.add "Rejected: conflict shifting exceeded max_shifts (#{max_shifts})"
@@ -1687,8 +1728,7 @@ class VirtualDate
         # that starts at or after it, but it does overlap anything already under
         # way, so it can be in conflict like any other.
         if acceptable_parallelism?(scheduled, agenda)
-          explanation.add "Scheduled at #{start}, no conflicts, parallelism OK"
-          return scheduled
+          return settle(scheduled, evicted, "Scheduled at #{start}, no conflicts, parallelism OK")
         end
 
         # Conflict exists. Only vdates competing for the same parallelism slots
@@ -1701,8 +1741,7 @@ class VirtualDate
           if conflict.vdate.fixed?
             # If vdate has dependents, it must be scheduled even if it conflicts
             if depended_upon.includes? vdate
-              explanation.add("Scheduled despite conflicts because dependent vdates require it")
-              return scheduled
+              return settle(scheduled, evicted, "Scheduled despite conflicts because dependent vdates require it")
             end
 
             # Otherwise respect fixed semantics
@@ -1728,8 +1767,7 @@ class VirtualDate
               # standoff the fixed-versus-fixed case above settles by
               # scheduling regardless.
               if depended_upon.includes? vdate
-                explanation.add "Scheduled despite conflicts because dependent vdates require it"
-                return scheduled
+                return settle(scheduled, evicted, "Scheduled despite conflicts because dependent vdates require it")
               end
 
               explanation.add "Not scheduled: being fixed, it cannot move, and it must not displace vdate #{conflict.vdate.id}, which other vdates depend on"
@@ -1737,8 +1775,7 @@ class VirtualDate
             end
 
             agenda.delete conflict
-            displaced << conflict if displaced
-            explanation.add "Displaced movable vdate #{conflict.vdate.id} because this vdate is fixed"
+            evicted << conflict
             next
           end
 
@@ -1751,8 +1788,7 @@ class VirtualDate
           # a dependency is structural, so the dependency wins.
           if vdate.priority > conflict.vdate.priority && !depended_upon.includes?(conflict.vdate)
             agenda.delete conflict
-            displaced << conflict if displaced
-            explanation.add "Displaced lower-priority vdate #{conflict.vdate.id} (priority #{conflict.vdate.priority})"
+            evicted << conflict
             next
           elsif vdate.priority > conflict.vdate.priority
             explanation.add "Yielded to vdate #{conflict.vdate.id} despite its lower priority, because other vdates depend on it; shifted from #{start} to #{conflict.finish}"
@@ -1901,7 +1937,6 @@ class VirtualDate
 
       def delete(entry : Scheduled) : Nil
         @items.reject!(&.same?(entry))
-        @placed_as.delete entry.object_id
 
         at = first_index_from entry.start
         while at < @by_start.size && @by_start[at].start == entry.start
@@ -1911,6 +1946,15 @@ class VirtualDate
           end
           at += 1
         end
+      end
+
+      # Puts back an occurrence `#delete` took out, in the place it had among
+      # the others.
+      def reinstate(entry : Scheduled) : Nil
+        placed = @placed_as[entry.object_id]
+        at = @items.bsearch_index { |other| @placed_as[other.object_id] > placed } || @items.size
+        @items.insert at, entry
+        index_start entry
       end
 
       # Yields each occurrence overlapping `start...finish`, in no particular
@@ -1966,7 +2010,10 @@ class VirtualDate
       private def index(entry : Scheduled) : Nil
         @placed_as[entry.object_id] = @placements
         @placements += 1
+        index_start entry
+      end
 
+      private def index_start(entry : Scheduled) : Nil
         duration = entry.finish - entry.start
         @longest = duration if duration > @longest
 

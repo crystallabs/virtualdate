@@ -4456,6 +4456,45 @@ describe "VirtualDate regressions from fuzzing" do
     vd.clamp_to_begin = true
     VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start.hour).should eq [8, 14]
   end
+
+  it "puts a displaced vdate back when the one displacing it ends up elsewhere" do
+    from = Time.utc 2024, 1, 1
+    wall = VirtualDate.new "wall"
+    wall.fixed = true
+    wall.due << VirtualTime.new(hour: 11, minute: 0)
+    low = VirtualDate.new "low"
+    low.due << VirtualTime.new(hour: 10, minute: 0)
+    low.duration = wall.duration = 1.hour
+
+    # Takes the 10:00 slot from "low", only to meet the wall there as well
+    high = VirtualDate.new "high"
+    high.duration = 90.minutes
+    high.priority = 5
+
+    scheduler = VirtualDate::Scheduler.new
+    schedule = ->(displaced : Array(VirtualDate::Scheduled)) do
+      list = [VirtualDate::Scheduled.new(low, from + 10.hours), VirtualDate::Scheduled.new(wall, from + 11.hours)]
+      candidate = VirtualDate::Candidate.new high, from + 10.hours
+      placed = scheduler.schedule_candidate candidate, list, horizon: from + 1.day, displaced: displaced
+      {placed, list.map(&.vdate.id)}
+    end
+
+    # Moved past the wall. Regression: "low" was left displaced
+    displaced = [] of VirtualDate::Scheduled
+    placed, left = schedule.call displaced
+    placed = placed.should_not be_nil
+    placed.start.should eq from + 12.hours
+    placed.explanation.to_s.should_not contain "Displaced"
+    left.should eq ["low", "wall"]
+    displaced.should be_empty
+
+    # Rejected altogether
+    high.deadline = from + 12.hours
+    placed, left = schedule.call displaced
+    placed.should be_nil
+    left.should eq ["low", "wall"]
+    displaced.should be_empty
+  end
 end
 
 describe "VirtualDate::VERSION" do
