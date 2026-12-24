@@ -4260,6 +4260,26 @@ describe "VirtualDate regressions from fuzzing" do
     scheduled = VirtualDate::Scheduler.new([dep, task]).build(day, day + 1.day)
     scheduled.find!(&.vdate.same?(task)).start.should eq day + 14.hours + 30.minutes
   end
+
+  it "does not hand a dependent a later deadline for waiting on its dependency" do
+    dep = VirtualDate.new "dep"
+    dep.due << VirtualTime.new(day: 1, hour: 12, minute: 0)
+    dep.duration = 20.hours
+
+    task = VirtualDate.new "task"
+    task.due << VirtualTime.new(day: 1, hour: 13, minute: 0)
+    task.deadline = VirtualTime.new(hour: 17, minute: 0)
+    task.depends_on << dep
+
+    # Regression: the deadline was resolved from the dependency's finish, on
+    # January 2, and so came out as 17:00 a day late
+    from = Time.utc 2024, 1, 1
+    scheduler = VirtualDate::Scheduler.new [dep, task]
+    scheduler.build(from, from + 3.days).map(&.vdate.id).should eq ["dep"]
+
+    dep.duration = 3.hours
+    scheduler.build(from, from + 3.days).map(&.vdate.id).should eq ["dep", "task"]
+  end
 end
 
 describe "VirtualDate::VERSION" do

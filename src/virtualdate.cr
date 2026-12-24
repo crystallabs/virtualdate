@@ -842,7 +842,7 @@ class VirtualDate
         candidates.each do |candidate|
           if dependency_floor && dependency_floor > candidate.start
             original_start = candidate.start
-            candidate = Candidate.new(vdate, dependency_floor)
+            candidate = Candidate.new(vdate, dependency_floor, original_start)
             candidate.explanation.add("Shifted from #{original_start} to #{dependency_floor} to satisfy dependency constraints")
           end
 
@@ -899,7 +899,7 @@ class VirtualDate
       until displaced.empty? || (guard -= 1) < 0
         entry = displaced.shift
 
-        candidate = Candidate.new(entry.vdate, entry.start)
+        candidate = Candidate.new(entry.vdate, entry.start, entry.due)
         # The history of how the occurrence got here travels with it.
         # (`lines` is `Explanation`'s own Array getter, not `String#lines`.)
         # ameba:disable Performance/ExcessiveAllocations
@@ -1522,17 +1522,18 @@ class VirtualDate
       # materialized. Every other `VirtualTime`-valued field tolerates one of
       # those by simply never matching, and a deadline that can never arrive is
       # a deadline the vdate can never meet.
-      # It is `origin` and not `start` that the pattern is resolved against: a
-      # re-placement after displacement arrives with the start it lost, and
-      # resolving from there would hold it to a different deadline than the
-      # one it was placed under the first time.
+      # It is `due` and not `start` that the pattern is resolved against: a
+      # re-placement after displacement arrives with the start it lost, and a
+      # dependent with the finish of its dependency. Resolving from there
+      # would hold it to a different deadline than its occurrence had.
+      due = candidate.due || origin
       deadline_time =
         case deadline = vdate.deadline
         when Time
           deadline
         when VirtualTime
           begin
-            deadline.to_time origin
+            deadline.to_time due
           rescue ArgumentError
             explanation.add "Rejected: deadline #{deadline} names no real time"
             return nil
@@ -1609,7 +1610,7 @@ class VirtualDate
 
         finish = start + duration
 
-        scheduled = Scheduled.new(vdate, start, explanation, origin: origin)
+        scheduled = Scheduled.new(vdate, start, explanation, origin: origin, due: due)
 
         if deadline_time
           if finish > deadline_time
@@ -1947,7 +1948,12 @@ class VirtualDate
     getter start : Time
     getter explanation : VirtualDate::Explanation
 
-    def initialize(@vdate : VirtualDate, @start : Time)
+    # The start of the occurrence this candidate came from, where that is not
+    # `start` itself -- a dependency may have moved it. A `VirtualTime`
+    # deadline is resolved against it.
+    getter due : Time?
+
+    def initialize(@vdate : VirtualDate, @start : Time, @due : Time? = nil)
       @explanation = VirtualDate::Explanation.new
     end
   end
@@ -1964,10 +1970,15 @@ class VirtualDate
     # has to survive the occurrence being displaced and placed again.
     getter origin : Time
 
-    def initialize(@vdate : VirtualDate, @start : Time, explanation : VirtualDate::Explanation? = nil, origin : Time? = nil)
+    # The start its `VirtualTime` deadline is resolved against: `origin`,
+    # unless waiting for a dependency had moved the occurrence before that.
+    getter due : Time
+
+    def initialize(@vdate : VirtualDate, @start : Time, explanation : VirtualDate::Explanation? = nil, origin : Time? = nil, due : Time? = nil)
       @finish = @start + vdate.duration
       @explanation = explanation || VirtualDate::Explanation.new
       @origin = origin || @start
+      @due = due || @origin
     end
 
     def flags : Array(String)
