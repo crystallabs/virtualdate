@@ -4373,6 +4373,26 @@ describe "VirtualDate regressions from fuzzing" do
     vd.end = from + 15.hours
     VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start).should eq [from + 8.hours, from + 15.hours]
   end
+
+  it "schedules a vdate listed twice once, dependencies included" do
+    dep = VirtualDate.new "dep"
+    dep.due << VirtualTime.new(hour: 10, minute: 0)
+    task = VirtualDate.new "task"
+    task.due << VirtualTime.new(hour: 12, minute: 0)
+    task.depends_on << dep
+    from = Time.utc 2024, 1, 1
+
+    # Regression: the second "task" was reported as a dependency cycle, and the
+    # second "dep" as one that could not be scheduled
+    [[dep, task, task], [dep, dep, task]].each do |vdates|
+      VirtualDate::Scheduler.new(vdates).build(from, from + 1.day).map(&.vdate.id).should eq ["dep", "task"]
+    end
+
+    # Nor is an id it shares only with itself ambiguous
+    task.depends_on.clear
+    task.depends_on_ids = ["dep"]
+    VirtualDate::Scheduler.new([dep, dep, task]).build(from, from + 1.day).map(&.vdate.id).should eq ["dep", "task"]
+  end
 end
 
 describe "VirtualDate::VERSION" do

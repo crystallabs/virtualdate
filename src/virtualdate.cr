@@ -737,7 +737,7 @@ class VirtualDate
       # share cannot be resolved: binding it to whichever of them came last
       # would place the dependent against a vdate the author may not have
       # meant, and silently so.
-      ambiguous = @vdates.group_by(&.id).select { |_, same| same.size > 1 }.keys.to_set
+      ambiguous = @vdates.uniq.group_by(&.id).select { |_, same| same.size > 1 }.keys.to_set
 
       @vdates.each do |vdate|
         vdate.depends_on_ids.each do |id|
@@ -820,7 +820,9 @@ class VirtualDate
       scheduled_vdates = [] of Scheduled
       agenda = Agenda.new scheduled_vdates
 
-      ordered = order_vdates_by_dependencies(@vdates)
+      # A vdate listed twice is still one vdate, and each of its occurrences
+      # is scheduled once
+      ordered = order_vdates_by_dependencies(@vdates.uniq)
       scheduled_index = {} of VirtualDate => Scheduled
 
       # Computed once, because it is consulted for every candidate and for
