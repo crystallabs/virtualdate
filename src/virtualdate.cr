@@ -812,6 +812,12 @@ class VirtualDate
     # - granularity: resolution at which due rules are scanned and distinct occurrences are told apart (defaults to 1 minute)
     # - max_candidates: safety limit on candidates per vdate, to avoid runaway generation for very broad rules
     #
+    # Only occurrences due inside the window are considered. One due before
+    # `from` and shifted into the window by an omit rule is not found, even
+    # though `VirtualDate#on?` answers true for its shifted time, so a schedule
+    # built in consecutive windows misses occurrences that shift from one into
+    # the next. Where that matters, build over a window that starts earlier.
+    #
     # Returns: Array(Scheduled), sorted by start time.
     def build(from : Time, to : Time, *, granularity : Time::Span = 1.minute, max_candidates : Int32 = 1000) : Array(Scheduled)
       raise ArgumentError.new("granularity must be positive") if granularity <= Time::Span.zero
