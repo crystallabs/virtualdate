@@ -4412,6 +4412,19 @@ describe "VirtualDate regressions from fuzzing" do
       YAML
     expect_raises(ArgumentError, /'parallel' must be >= 1/) { VirtualDate::VirtualDateFile.load yaml }
   end
+
+  it "exports vdates sharing an id as events with distinct UIDs" do
+    vdates = %w[work home].map do |flag|
+      vd = VirtualDate.new
+      vd.due << VirtualTime.new(hour: 10, minute: 0)
+      vd.flags << flag
+      vd
+    end
+    from = Time.utc 2024, 1, 1
+    ics = VirtualDate::ICS.export VirtualDate::Scheduler.new(vdates).build(from, from + 1.day)
+    stamp = (from + 10.hours).to_unix
+    unfold_ics(ics).select(&.starts_with?("UID:")).should eq ["UID:-#{stamp}@virtualdate", "UID:-#{stamp}-2@virtualdate"]
+  end
 end
 
 describe "VirtualDate::VERSION" do

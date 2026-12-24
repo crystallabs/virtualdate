@@ -2597,8 +2597,16 @@ class VirtualDate
       lines << "METHOD:PUBLISH"
       lines << "X-WR-CALNAME:#{escape(calendar_name)}"
 
+      # Ids need not be unique, but a calendar takes two events with one UID for
+      # two versions of the same event and keeps only one. Any after the first
+      # are numbered.
+      uids = Hash(String, Int32).new 0
+
       scheduled_vdates.each do |inst|
-        lines.concat event(inst, now)
+        uid = event_key inst
+        count = uids[uid] += 1
+        uid = "#{uid}-#{count}" if count > 1
+        lines.concat event(inst, "#{uid}@virtualdate", now)
       end
 
       lines << "END:VCALENDAR"
@@ -2644,12 +2652,16 @@ class VirtualDate
       io << "\r\n"
     end
 
-    private def self.event(inst : Scheduled, now : Time) : Array(String)
+    # What tells an event from every other: its vdate's id and its start.
+    private def self.event_key(inst : Scheduled) : String
       # The stamp carries whole seconds, which `#stagger` can place two
       # occurrences inside; the fraction is appended only where there is one,
       # so that the UID of an event on a whole second stays what it was.
       stamp = inst.start.nanosecond.zero? ? inst.start.to_unix.to_s : "#{inst.start.to_unix}.#{inst.start.nanosecond}"
-      uid = "#{inst.vdate.id}-#{stamp}@virtualdate"
+      "#{inst.vdate.id}-#{stamp}"
+    end
+
+    private def self.event(inst : Scheduled, uid : String, now : Time) : Array(String)
       starts_at = format_time inst.start
       ends_at = format_time inst.finish
 
