@@ -4218,6 +4218,13 @@ describe "VirtualDate regressions from fuzzing" do
     rule = VirtualTime.new(minute: 30..-1)
     VirtualDate::MatchRun.block_end(rule, day + 40.minutes).should eq day + 1.hour - 1.nanosecond
   end
+
+  it "answers nil from next_on when the last occurrence runs to the end of the calendar" do
+    vd = VirtualDate.new
+    vd.due << VirtualTime.new(day: 31)
+    vd.next_on(Time.utc(9999, 12, 31, 5)).should be_nil
+    vd.next_on(Time.utc(9999, 12, 1)).should eq Time.utc(9999, 12, 31)
+  end
 end
 
 describe "VirtualDate::VERSION" do

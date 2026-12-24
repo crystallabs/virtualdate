@@ -508,9 +508,15 @@ class VirtualDate
       return ending unless furthest
 
       ending = furthest
-      return ending unless @due.any?(&.matches?(ending + 1.nanosecond))
+      following = begin
+        ending + 1.nanosecond
+      rescue ArgumentError
+        # The last instant of the calendar: nothing comes after the stretch
+        return
+      end
+      return ending unless @due.any?(&.matches?(following))
 
-      ending += 1.nanosecond
+      ending = following
     end
     nil
   end
