@@ -2315,7 +2315,7 @@ class VirtualDate
 
         while i + 1 < nodes.size
           key_node = nodes[i]
-          val = nodes[i + 1]
+          val = VirtualDate.anchored nodes[i + 1]
           i += 2
 
           # A non-scalar key (e.g. a YAML complex key) is not one of ours

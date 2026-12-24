@@ -4400,6 +4400,18 @@ describe "VirtualDate regressions from fuzzing" do
     error.message.to_s.should contain "Line 4, column 5: Duplicate key 'id' (previous definition at line 3)"
     error.message.to_s.should contain "Line 5, column 5: Unknown key 'bogus'"
   end
+
+  it "holds an aliased value to the limits of a literal one" do
+    yaml = <<-YAML
+      schema_version: 2
+      vdates:
+      - id: a
+        priority: &zero 0
+      - id: b
+        parallel: *zero
+      YAML
+    expect_raises(ArgumentError, /'parallel' must be >= 1/) { VirtualDate::VirtualDateFile.load yaml }
+  end
 end
 
 describe "VirtualDate::VERSION" do
