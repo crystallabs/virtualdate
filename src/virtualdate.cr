@@ -420,19 +420,37 @@ class VirtualDate
 
     from = occurrence_search_start(after) || return
 
+    reach = backward_shift_reach
     best = nil.as(Time?)
     max_candidates.times do
-      candidate = occurrence_start_after(from)
-      break unless candidate && (best.nil? || candidate < best)
+      candidate = occurrence_start_after(from) || break
+      break if best && candidate - best >= reach
 
       if settled = settle_occurrence(candidate, after)
         best = settled if best.nil? || settled < best
-        break if settled == candidate
+        break if settled == candidate && reach.zero?
       end
 
       from = due_stretch_end(candidate) || break
     end
     best
+  end
+
+  # The furthest back an omitted occurrence can shift: how far past the best
+  # answer so far `#next_on` has to keep looking for one that settles before
+  # it. Zero unless `#shift` is negative.
+  private def backward_shift_reach : Time::Span
+    shift = @shift
+    return Time::Span.zero unless @on.nil? && shift.is_a?(Time::Span) && shift < Time::Span.zero
+    return Time::Span.zero if @omit.empty? || shifts_exhausted?(@max_shifts)
+
+    reach = begin
+      shift.abs * @max_shifts
+    rescue OverflowError
+      Time::Span::MAX
+    end
+    limit = @max_shift
+    limit ? limit.clamp(Time::Span.zero, reach) : reach
   end
 
   # The earliest start of due time strictly after `from`, `nil` when there is

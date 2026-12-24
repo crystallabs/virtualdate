@@ -4225,6 +4225,22 @@ describe "VirtualDate regressions from fuzzing" do
     vd.next_on(Time.utc(9999, 12, 31, 5)).should be_nil
     vd.next_on(Time.utc(9999, 12, 1)).should eq Time.utc(9999, 12, 31)
   end
+
+  it "finds with next_on an occurrence that shifts back before an earlier one" do
+    vd = VirtualDate.new
+    vd.due << VirtualTime.new(hour: [10, 12], minute: 0, second: 0)
+    vd.omit << VirtualTime.new(hour: 12)
+    vd.shift = -3.hours
+    day = Time.utc 2024, 1, 1
+
+    # Regression: 10:00, being on as asked, ended the search before 12:00 was
+    # seen to shift back to 9:00
+    vd.next_on(day + 8.hours).should eq day + 9.hours
+    vd.next_on(day + 9.hours).should eq day + 10.hours
+
+    vd.max_shift = 2.hours
+    vd.next_on(day + 8.hours).should eq day + 10.hours
+  end
 end
 
 describe "VirtualDate::VERSION" do
