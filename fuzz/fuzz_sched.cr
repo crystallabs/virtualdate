@@ -118,14 +118,18 @@ runs = 0
     end
   end
 
-  # I6: dependency floor (weak form: after the earliest scheduled finish of each dep)
+  # I6: after every dependency occurrence due no later, or else the first one
   sched.each do |s|
     s.vdate.depends_on.each do |dep|
       dep_occ = sched.select { |o| o.vdate.same?(dep) }
       if dep_occ.empty?
         problems << "#{s.vdate.id} scheduled but dependency #{dep.id} absent"
-      elsif s.start < dep_occ.min_of(&.finish)
-        problems << "#{s.vdate.id}@#{s.start} starts before dep #{dep.id} earliest finish #{dep_occ.min_of(&.finish)}"
+        next
+      end
+      cutoff = {s.due, dep_occ.min_of { |o| o.series || o.due }}.max
+      finish = dep_occ.select { |o| (o.series || o.due) <= cutoff }.max_of(&.finish)
+      if s.start < finish
+        problems << "#{s.vdate.id}@#{s.start} starts before dep #{dep.id} finish #{finish}"
       end
     end
   end

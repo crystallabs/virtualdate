@@ -74,7 +74,9 @@ class VirtualDate
   # which is matched as a pattern rather than used as a boundary.
   property? clamp_to_begin : Bool = false
 
-  # Optional dependencies: scheduler will try to place this vdate after all dependencies.
+  # Optional dependencies: scheduler places each occurrence of this vdate after
+  # the occurrences of every dependency that are due no later than itself, or
+  # after a dependency's first one where that is due only later.
   # (Used only by Scheduler; VirtualDate itself does not enforce this.)
   @[YAML::Field(ignore: true)]
   property depends_on = [] of VirtualDate
@@ -691,7 +693,8 @@ class VirtualDate
       # A vdate listed twice is still one vdate, and each of its occurrences
       # is scheduled once
       ordered = order_vdates_by_dependencies(@vdates.uniq)
-      scheduled_index = {} of VirtualDate => Scheduled
+      # What was placed of each vdate that others depend on
+      depended_on = Hash(VirtualDate, Array(Scheduled)).new { |hash, key| hash[key] = [] of Scheduled }
 
       # Computed once, because it is consulted for every candidate and for
       # every conflict encountered while placing one.
@@ -702,10 +705,10 @@ class VirtualDate
       displaced = [] of Scheduled
 
       ordered.each do |vdate|
-        dependency_floor = vdate.depends_on.empty? ? nil : earliest_start_time_after_dependencies(vdate, scheduled_index)
-        next if !vdate.depends_on.empty? && dependency_floor.nil?
+        next if vdate.depends_on.any? { |dep| depended_on[dep].empty? }
+        dependencies = vdate.depends_on.map { |dep| Finishes.new depended_on[dep] }
 
-        candidates = generate_candidates(vdate, from, to, granularity, max_candidates, dependency_floor)
+        candidates = generate_candidates(vdate, from, to, granularity, max_candidates, dependencies)
 
         placed = false
         rejected = false
@@ -716,7 +719,7 @@ class VirtualDate
           if scheduled_vdate
             placed = true
             agenda.add scheduled_vdate
-            note_latest scheduled_vdate, scheduled_index
+            depended_on[vdate] << scheduled_vdate if depended_upon.includes? vdate
           else
             rejected = true
           end
@@ -738,14 +741,6 @@ class VirtualDate
 
       scheduled_vdates.sort_by!(&.start)
       scheduled_vdates
-    end
-
-    # Keeps in `scheduled_index` the occurrence of each vdate that finishes
-    # last, which is what its dependents wait for. Shifting can place
-    # occurrences out of order, so that is not always the one placed last.
-    private def note_latest(entry : Scheduled, scheduled_index : Hash(VirtualDate, Scheduled)) : Nil
-      latest = scheduled_index[entry.vdate]?
-      scheduled_index[entry.vdate] = entry if latest.nil? || entry.finish > latest.finish
     end
 
     # Gives every displaced occurrence another go at the finished schedule,
@@ -1307,25 +1302,38 @@ class VirtualDate
       starts
     end
 
-    # Finds earliest time a vdate can start, but not before its dependencies
-    # are completed.
-    private def earliest_start_time_after_dependencies(vdate : VirtualDate, scheduled_index : Hash(VirtualDate, VirtualDate::Scheduled)) : Time?
-      finishes = [] of Time
+    # The occurrences of a vdate that others depend on, reduced to what those
+    # ask of it: by when everything due up to some time has finished.
+    private class Finishes
+      # Start times the occurrences were due at, in order, and beside each the
+      # latest finish among the occurrences up to there. Shifting can place
+      # occurrences out of order, so the last one due need not finish last.
+      @due = [] of Time
+      @latest = [] of Time
 
-      vdate.depends_on.each do |dep_vdate|
-        inst = scheduled_index[dep_vdate]?
-        return nil unless inst
-        finishes << inst.finish
+      def initialize(entries : Array(Scheduled))
+        # Instances staggered from one occurrence are waited for together
+        entries.map { |entry| {entry.series || entry.due, entry.finish} }.sort!.each do |(due, finish)|
+          latest = @latest.last?
+          @due << due
+          @latest << (latest && latest > finish ? latest : finish)
+        end
       end
 
-      finishes.max?
+      # Returns when an occurrence due at `time` can start: once all of these
+      # due no later have finished. Where the first one is due only after it,
+      # that is the one it waits for.
+      def before(time : Time) : Time
+        time = {time, @due.first}.max
+        @latest[(@due.bsearch_index { |due| due > time } || @due.size) - 1]
+      end
     end
 
     # Generates one candidate per occurrence of the vdate's due rules in [from, to).
     #
     # Does:
     # - Applies begin/end bounds and omit/shift policies (via `VirtualDate#resolve`)
-    # - Moves occurrences starting before `floor`, where dependencies finish, up to it
+    # - Moves occurrences up to where the dependency occurrences they wait for finish
     # - Optionally expands each occurrence into multiple candidates (staggered / parallel vdates)
     #
     # Does not do things that happen later in `schedule_candidate`, such as:
@@ -1335,7 +1343,7 @@ class VirtualDate
     # - Shift due to conflicts
     #
     # - Returns a bounded list of concrete Time values wrapped as objects
-    private def generate_candidates(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32, floor : Time? = nil) : Array(Candidate)
+    private def generate_candidates(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32, dependencies : Array(Finishes)) : Array(Candidate)
       # `max_candidates` limits what comes out, not what is looked at: with
       # occurrences that are omitted or out of bounds counted as well, enough
       # of those early in the window would hide every good one after them. So
@@ -1344,7 +1352,7 @@ class VirtualDate
 
       loop do
         bases = occurrence_starts vdate, from, to, granularity, limit
-        candidates = candidates_from bases, vdate, from, to, max_candidates, floor
+        candidates = candidates_from bases, vdate, from, to, max_candidates, dependencies
         return candidates if candidates.size >= max_candidates || bases.size < limit || limit >= MAX_OCCURRENCES
 
         limit = {limit * 4, MAX_OCCURRENCES}.min
@@ -1359,7 +1367,7 @@ class VirtualDate
     # Returns the candidates that the occurrences starting at `bases` make, at
     # most `max_candidates` of them.
     # ameba:disable Metrics/CyclomaticComplexity
-    private def candidates_from(bases : Array(Time), vdate : VirtualDate, from : Time, to : Time, max_candidates : Int32, floor : Time?) : Array(Candidate)
+    private def candidates_from(bases : Array(Time), vdate : VirtualDate, from : Time, to : Time, max_candidates : Int32, dependencies : Array(Finishes)) : Array(Candidate)
       candidates = [] of Candidate
       seen_starts = Set(Time).new
 
@@ -1381,6 +1389,7 @@ class VirtualDate
 
         # How far waiting for the dependencies moves the occurrence. Staggered
         # instances all move by as much, and so stay as far apart.
+        floor = dependencies.max_of? &.before(start)
         delay = floor && floor > start ? floor - start : Time::Span.zero
 
         if (stagger = vdate.stagger) && vdate.parallel > 1

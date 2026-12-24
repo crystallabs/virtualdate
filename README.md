@@ -165,7 +165,7 @@ Thus, altogether class `VirtualDate` has the following properties:
 - `fixed`, whether this vdate is fixed/immovable
 - `clamp_to_begin`, whether the Scheduler starts an occurrence already running at an absolute `begin` at that `begin` (default: such an occurrence is dropped)
 - `id`, unique ID (string)
-- `depends_on`, list of vdates it depends on
+- `depends_on`, list of vdates it depends on. Each occurrence waits for the occurrences of those that are due no later than itself, or for their first one if there are none
 - `deadline`, will fail to schedule if it can't complete before this
 
 If the 's list of due dates is empty, it is considered as always "on".

@@ -4242,17 +4242,17 @@ describe "VirtualDate regressions from fuzzing" do
     dep.due << VirtualTime.new(hour: [10, 11], minute: 0)
     dep.omit << VirtualTime.new(hour: 10)
     dep.shift = 4.hours
-    dep.duration = 30.minutes
+    dep.duration = 2.hours
 
     task = VirtualDate.new "task"
-    task.due << VirtualTime.new(hour: 9, minute: 0)
+    task.due << VirtualTime.new(hour: 14, minute: 30)
     task.depends_on << dep
 
     # Regression: the occurrence placed last counted, whichever finished last,
-    # so "task" was put at 11:30, between the two
+    # so "task" was put at 14:30, while the other was still running
     day = Time.utc 2024, 1, 1
     scheduled = VirtualDate::Scheduler.new([dep, task]).build(day, day + 1.day)
-    scheduled.find!(&.vdate.same?(task)).start.should eq day + 14.hours + 30.minutes
+    scheduled.find!(&.vdate.same?(task)).start.should eq day + 16.hours
   end
 
   it "does not hand a dependent a later deadline for waiting on its dependency" do
@@ -4625,6 +4625,39 @@ describe "VirtualDate regressions from fuzzing" do
     scheduled = VirtualDate::Scheduler.new([task, dep, high]).build(from, from + 1.day)
     scheduled.select(&.vdate.same?(task)).map(&.start)
       .should eq [from + 10.hours, from + 10.hours + 15.minutes, from + 10.hours + 30.minutes]
+  end
+
+  it "pairs the occurrences of a recurring vdate with those of its dependency" do
+    from = Time.utc 2024, 1, 1
+    backup = VirtualDate.new "backup"
+    backup.due << VirtualTime.new(hour: 8, minute: 0)
+    backup.duration = 1.hour
+    report = VirtualDate.new "report"
+    report.due << VirtualTime.new(hour: 10, minute: 0)
+    report.duration = 30.minutes
+    report.depends_on << backup
+    starts = -> do
+      VirtualDate::Scheduler.new([backup, report]).build(from, from + 3.days).select(&.vdate.same?(report)).map(&.start)
+    end
+
+    # Regression: every report waited for the last backup of the window, so all
+    # but Wednesday's were moved there and merged into one
+    starts.call.should eq [from + 10.hours, from + 34.hours, from + 58.hours]
+
+    # Each waits for a backup that runs late, and for that one only
+    backup.duration = 3.hours
+    starts.call.should eq [from + 11.hours, from + 35.hours, from + 59.hours]
+
+    # With none due before it, the first report waits for the first backup
+    report.due = [VirtualTime.new(day: 1, hour: 7, minute: 0)]
+    starts.call.should eq [from + 11.hours]
+
+    # Staggered instances of one occurrence are waited for together
+    backup.parallel = 3
+    backup.stagger = 1.hour
+    backup.duration = 30.minutes
+    report.due = [VirtualTime.new(day: 1, hour: 8, minute: 30)]
+    starts.call.should eq [from + 10.5.hours]
   end
 end
 
