@@ -851,7 +851,7 @@ class VirtualDate
           if scheduled_vdate
             placed = true
             agenda.add scheduled_vdate
-            scheduled_index[scheduled_vdate.vdate] = scheduled_vdate
+            note_latest scheduled_vdate, scheduled_index
           else
             rejected = true
           end
@@ -873,6 +873,14 @@ class VirtualDate
 
       scheduled_vdates.sort_by!(&.start)
       scheduled_vdates
+    end
+
+    # Keeps in `scheduled_index` the occurrence of each vdate that finishes
+    # last, which is what its dependents wait for. Shifting can place
+    # occurrences out of order, so that is not always the one placed last.
+    private def note_latest(entry : Scheduled, scheduled_index : Hash(VirtualDate, Scheduled)) : Nil
+      latest = scheduled_index[entry.vdate]?
+      scheduled_index[entry.vdate] = entry if latest.nil? || entry.finish > latest.finish
     end
 
     # Gives every displaced occurrence another go at the finished schedule,

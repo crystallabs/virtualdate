@@ -4241,6 +4241,25 @@ describe "VirtualDate regressions from fuzzing" do
     vd.max_shift = 2.hours
     vd.next_on(day + 8.hours).should eq day + 10.hours
   end
+
+  it "schedules a dependent after the latest finish of its dependency" do
+    # The 10:00 occurrence is omitted and shifts past the 11:00 one, to 14:00
+    dep = VirtualDate.new "dep"
+    dep.due << VirtualTime.new(hour: [10, 11], minute: 0)
+    dep.omit << VirtualTime.new(hour: 10)
+    dep.shift = 4.hours
+    dep.duration = 30.minutes
+
+    task = VirtualDate.new "task"
+    task.due << VirtualTime.new(hour: 9, minute: 0)
+    task.depends_on << dep
+
+    # Regression: the occurrence placed last counted, whichever finished last,
+    # so "task" was put at 11:30, between the two
+    day = Time.utc 2024, 1, 1
+    scheduled = VirtualDate::Scheduler.new([dep, task]).build(day, day + 1.day)
+    scheduled.find!(&.vdate.same?(task)).start.should eq day + 14.hours + 30.minutes
+  end
 end
 
 describe "VirtualDate::VERSION" do
