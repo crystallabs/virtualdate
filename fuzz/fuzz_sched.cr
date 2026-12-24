@@ -126,7 +126,8 @@ runs = 0
         problems << "#{s.vdate.id} scheduled but dependency #{dep.id} absent"
         next
       end
-      cutoff = {s.due, dep_occ.min_of { |o| o.series || o.due }}.max
+      # Staggered instances wait together, as the one occurrence they come from
+      cutoff = {s.series || s.due, dep_occ.min_of { |o| o.series || o.due }}.max
       finish = dep_occ.select { |o| (o.series || o.due) <= cutoff }.max_of(&.finish)
       if s.start < finish
         problems << "#{s.vdate.id}@#{s.start} starts before dep #{dep.id} finish #{finish}"
