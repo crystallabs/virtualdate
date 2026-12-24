@@ -4196,9 +4196,6 @@ describe "VirtualDate regressions from fuzzing" do
     rule.location = tokyo
 
     # 08:00 UTC is 17:00 in Tokyo, where the stretch ends at 20:59:59
-    ending = VirtualDate::MatchRun.block_end rule, Time.utc(2024, 1, 15, 8)
-    ending.should eq Time.utc(2024, 1, 15, 12) - 1.nanosecond
-
     # Regression: read off the UTC clock, the stretch ran to 20:59:59 UTC and
     # swallowed the occurrence at 15:00
     vd = VirtualDate.new
@@ -4214,9 +4211,6 @@ describe "VirtualDate regressions from fuzzing" do
     day = Time.utc 2024, 1, 1
     vd.next_on(day + 8.hours + 56.minutes).should eq day + 9.hours + 55.minutes
     VirtualDate::Scheduler.new([vd]).build(day, day + 1.day).map(&.start.hour).should eq [8, 9, 10, 11, 12]
-
-    rule = VirtualTime.new(minute: 30..-1)
-    VirtualDate::MatchRun.block_end(rule, day + 40.minutes).should eq day + 1.hour - 1.nanosecond
   end
 
   it "answers nil from next_on when the last occurrence runs to the end of the calendar" do

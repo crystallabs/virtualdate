@@ -399,7 +399,7 @@ class VirtualDate
   # `nil` when there is none: the series has ended, `#due` is empty, or
   # nothing was found within `max_candidates` occurrences.
   #
-  # An occurrence is a contiguous stretch of due time (see `MatchRun`): a due
+  # An occurrence is a contiguous stretch of due time (see `VirtualTime#match_end`): a due
   # time naming only a day is due for the whole of it, and consecutive due
   # days run together into one occurrence. A rule meant to recur once a day
   # therefore names a time of day too (`hour: 0`), and a day-granular caller
@@ -523,9 +523,7 @@ class VirtualDate
     MAX_STRETCH_STEPS.times do
       furthest = nil
       @due.each do |vtime|
-        next unless vtime.matches? ending
-
-        block_end = MatchRun.block_end vtime, ending
+        block_end = vtime.match_end(ending) || next
         furthest = block_end if furthest.nil? || block_end > furthest
       end
       return ending unless furthest
@@ -565,146 +563,6 @@ class VirtualDate
     # to compare a bound against. Every `#matches?`-based predicate beside this
     # one lets such a pattern simply never match, rather than raising.
     nil
-  end
-
-  # Where a rule's matching time starts and stops. A `VirtualTime` with an
-  # unconstrained field matches for every value of it, so a rule naming only a
-  # day matches the whole of that day: one contiguous stretch, not a match per
-  # nanosecond. Both the `Scheduler` and `#next_on` need to know where such a
-  # stretch ends to move on to the next one.
-  module MatchRun
-    # Returns the last instant of the stretch of matching time that `at`
-    # belongs to.
-    #
-    # A rule matches continuously for as long as its finest constrained field
-    # holds: `minute: 6` matches every instant of that minute, `hour: 20` every
-    # instant of that hour. Where nothing finer than the date is named, the
-    # stretch runs to the end of the day.
-    def self.block_end(vtime : VirtualTime, at : Time, depth : Int32 = 0) : Time # ameba:disable Metrics/CyclomaticComplexity
-      # The fields below are read off `at`'s clock, so it has to be the clock
-      # the rule is matched on
-      if (zone = vtime.location) && at.location != zone
-        return block_end(vtime, at.in(zone), depth).in(at.location)
-      end
-
-      last =
-        if constrains?(vtime.nanosecond, 1_000_000_000)
-          # Both name an offset within the same second rather than one nested
-          # in the other, so a stretch runs only as far as the two agree
-          nanos = contiguous_last vtime.nanosecond, at.nanosecond, 1_000_000_000
-          if constrains? vtime.millisecond, 1_000
-            within_ms = (contiguous_last(vtime.millisecond, at.nanosecond // 1_000_000, 1_000) + 1) * 1_000_000 - 1
-            nanos = within_ms if within_ms < nanos
-          end
-          {at.hour, at.minute, at.second, nanos}
-        elsif constrains?(vtime.millisecond, 1_000)
-          {at.hour, at.minute, at.second,
-           (contiguous_last(vtime.millisecond, at.nanosecond // 1_000_000, 1_000) + 1) * 1_000_000 - 1}
-        elsif constrains?(vtime.second, 60)
-          {at.hour, at.minute, contiguous_last(vtime.second, at.second, 60), 999_999_999}
-        elsif constrains?(vtime.minute, 60)
-          {at.hour, contiguous_last(vtime.minute, at.minute, 60), 59, 999_999_999}
-        elsif constrains?(vtime.hour, 24)
-          {contiguous_last(vtime.hour, at.hour, 24), 59, 59, 999_999_999}
-        else
-          {23, 59, 59, 999_999_999}
-        end
-
-      # How far the stretch reaches is a question about wall clocks, but the
-      # answer has to be an instant -- so the wall-clock distance is measured
-      # naively and added on. Where no transition falls inside, the two agree
-      # and the offset comes out unchanged; a rebuild through `Time.local`
-      # would instead have to guess which side of a fold to land on, and for a
-      # clock a gap swallowed it can land before `at` altogether.
-      span = Time.utc(at.year, at.month, at.day, last[0], last[1], last[2], nanosecond: last[3]) -
-             Time.utc(at.year, at.month, at.day, at.hour, at.minute, at.second, nanosecond: at.nanosecond)
-      return at if span <= Time::Span.zero
-
-      ending = at + span
-      return ending if ending.offset == at.offset || depth >= MAX_BLOCK_TRANSITIONS
-
-      # A transition falls inside. Whether the stretch carries on past it is
-      # settled by asking the rule about the clock on the far side: a
-      # fall-back that repeats matching time carries on, a gap that skips to a
-      # clock the rule refuses ends the stretch where the gap begins.
-      crossing = VirtualTime::TimeHelper.transition_between at, ending
-      return ending unless crossing
-
-      vtime.matches?(crossing) ? block_end(vtime, crossing, depth + 1) : crossing - 1.nanosecond
-    end
-
-    # Furthest a single matching stretch is followed across UTC offset changes.
-    # Two is already more than any zone puts inside one.
-    MAX_BLOCK_TRANSITIONS = 3
-
-    # Returns the largest value at or above `from` that the field allows with
-    # every value between the two allowed as well.
-    #
-    # A rule matches continuously for as long as its finest constrained field
-    # keeps saying yes, and consecutive allowed values are one stretch, not one
-    # each: `nanosecond: 0..500_000_000` matches for half of every second, and
-    # counting that as five hundred million stretches is what turns a
-    # millisecond of window into half a second of work. Read from the bounds,
-    # never by walking them.
-    def self.contiguous_last(value, from : Int32, size : Int32) : Int32 # ameba:disable Metrics/CyclomaticComplexity
-      case value
-      when Nil
-        size - 1
-      when Bool
-        value ? size - 1 : from
-      when Range(Int32, Int32)
-        _, last = range_bounds value, size
-        last < from ? from : {last, size - 1}.min
-      when Array(Int32), Set(Int32)
-        return from if value.any?(&.<(0))
-
-        last = from
-        # `Array#to_a` hands back the array itself, so it is sorted as a copy --
-        # this is a query, and reordering the caller's own rule is not its place
-        value.to_a.sort.each { |allowed| last = allowed if allowed == last + 1 }
-        last
-      when Steppable::StepIterator(Int32, Int32, Int32)
-        return from unless value.step == 1 && value.current >= 0 && value.limit >= 0
-
-        last = value.exclusive ? value.limit - 1 : value.limit
-        last < from ? from : {last, size - 1}.min
-      else
-        from
-      end
-    end
-
-    # Returns the first and last value of a range over a field of `size`
-    # values, a negative bound counting from the field's end.
-    private def self.range_bounds(value : Range(Int32, Int32), size : Int32) : Tuple(Int32, Int32)
-      first = value.begin < 0 ? size + value.begin : value.begin
-      last = value.end < 0 ? size + value.end : value.end
-      {first, value.exclusive? ? last - 1 : last}
-    end
-
-    # Returns whether `value` narrows a field at all.
-    #
-    # A rule letting every value of a field through matches for as long as the
-    # field above it does; counting it as a constraint would cut one continuous
-    # stretch into as many as the field has values -- a thousand per second for
-    # `millisecond: 0..999`, a billion for the nanoseconds under it -- and the
-    # run walk would then step through every one of them.
-    def self.constrains?(value, size : Int32) : Bool
-      case value
-      when Nil
-        false
-      when Bool
-        # `true` lets everything through; `false` nothing, and a rule matching
-        # nothing has no stretch to measure either way
-        !value
-      when Range(Int32, Int32)
-        first, last = range_bounds value, size
-        !(first <= 0 && last >= size - 1)
-      when Array(Int32), Set(Int32)
-        value.size < size || !(0...size).all? { |v| value.includes? v }
-      else
-        true
-      end
-    end
   end
 
   # A simple, deterministic scheduler for VirtualDate vdates.
@@ -1303,7 +1161,7 @@ class VirtualDate
     # Nothing past `limit` is of interest: every run starts before it, so an end
     # that reaches it already covers whatever else there is to merge with.
     private def run_end(vtime : VirtualTime, at : Time, granularity : Time::Span, limit : Time) : Tuple(Time, Bool)
-      ending = MatchRun.block_end vtime, at
+      ending = vtime.match_end(at) || at
 
       MAX_RUN_STEPS.times do
         return {ending, false} if ending >= limit
@@ -1324,7 +1182,7 @@ class VirtualDate
 
         return {ending, false} if (resumes - ending) > granularity
 
-        moved = MatchRun.block_end vtime, resumes
+        moved = vtime.match_end(resumes) || resumes
         return {ending, false} if moved <= ending
 
         ending = moved

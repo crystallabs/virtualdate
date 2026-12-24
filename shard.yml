@@ -20,10 +20,9 @@ targets:
 dependencies:
   virtualtime:
     github: crystallabs/virtualtime
-    # The occurrence scan is written against 1.9's VirtualTime#step, which yields
-    # the match at `from` itself, and it calls TimeHelper.local?, which 1.8 added;
-    # against 1.7 it does not compile.
-    version: ~> 1.9
+    # 1.13 added VirtualTime#match_end, which the occurrence scan and #next_on
+    # are built on; against 1.12 it does not compile.
+    version: ~> 1.13
 
 development_dependencies:
   ameba:
