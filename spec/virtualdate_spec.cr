@@ -4312,6 +4312,42 @@ describe "VirtualDate regressions from fuzzing" do
     fourth.on = 3_000_000.days
     build.call([fourth]).should be_empty
   end
+
+  it "matches rules on the asked zone's clock whatever zone other times are in" do
+    tokyo = Time::Location.load "Asia/Tokyo"
+    from = Time.utc 2024, 1, 1
+
+    # 01:00 UTC, written down in Tokyo as 10:00
+    vd = VirtualDate.new "a"
+    vd.due << VirtualTime.new(hour: 12, minute: 0, second: 0)
+    vd.begin = Time.local(2024, 1, 1, 10, location: tokyo)
+    vd.next_on(from).should eq from + 12.hours
+
+    vd.clamp_to_begin = true
+    VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start).should eq [from + 12.hours]
+
+    # Runs 9:00 to 11:00 UTC, which is 18:00 to 20:00 in Tokyo
+    rule = VirtualTime.new(hour: 18, minute: 0)
+    rule.location = tokyo
+    blocker = VirtualDate.new "blocker"
+    blocker.due << rule
+    blocker.duration = 2.hours
+    blocker.fixed = true
+
+    task = VirtualDate.new "task"
+    task.due << VirtualTime.new(hour: 10, minute: 0)
+    task.omit << VirtualTime.new(hour: 11)
+    task.shift = 1.hour
+    task.duration = 10.minutes
+
+    # Regression: on Tokyo's clock 11:00 UTC reads 20:00, which is not omitted
+    build = -> { VirtualDate::Scheduler.new([blocker, task]).build(from, from + 1.day).find!(&.vdate.same?(task)).start }
+    build.call.should eq from + 12.hours
+
+    blocker.flags << "other"
+    task.depends_on << blocker
+    build.call.should eq from + 12.hours
+  end
 end
 
 describe "VirtualDate::VERSION" do

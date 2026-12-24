@@ -471,7 +471,8 @@ class VirtualDate
   private def occurrence_search_start(after : Time) : Time?
     from = after
     if (first = @begin).is_a?(Time) && first > from
-      from = first - 1.nanosecond
+      # In the zone asked in, whose clock the due times are matched on
+      from = (first - 1.nanosecond).in after.location
     end
     @due.any?(&.matches?(from)) ? due_stretch_end(from) : from
   end
@@ -842,6 +843,7 @@ class VirtualDate
         candidates.each do |candidate|
           if dependency_floor && dependency_floor > candidate.start
             original_start = candidate.start
+            dependency_floor = dependency_floor.in original_start.location
             candidate = Candidate.new(vdate, dependency_floor, original_start)
             candidate.explanation.add("Shifted from #{original_start} to #{dependency_floor} to satisfy dependency constraints")
           end
@@ -1007,7 +1009,9 @@ class VirtualDate
       # at `#begin` then starts there, rather than being dropped for having
       # begun before it.
       if vdate.clamp_to_begin? && (b = vdate.begin).is_a?(Time) && b > from
-        from = b
+        # Its zone is only how it was written down; the rules are matched on
+        # the clock of the window
+        from = b.in from.location
         return [] of Time if from >= to
       end
 
@@ -1512,6 +1516,10 @@ class VirtualDate
       # two limits as omit-driven rescheduling -- otherwise a `max_shift` of
       # half an hour would not stop a 10:00 vdate from ending up at 23:00.
       origin = origin || start
+      # Moving past a conflict takes up a time another vdate finishes at, which
+      # may be in a zone of its own. This one's rules go on being matched on
+      # the clock it started out on.
+      location = start.location
       previous_start = start
       max_shift = vdate.max_shift
       max_shifts = vdate.max_shifts
@@ -1657,7 +1665,7 @@ class VirtualDate
             end
 
             explanation.add "Yielded to fixed vdate #{conflict.vdate.id} (#{conflict.start}-#{conflict.finish}), shifted from #{start} to #{conflict.finish}"
-            start = conflict.finish
+            start = conflict.finish.in location
             next
           end
 
@@ -1701,11 +1709,11 @@ class VirtualDate
             next
           elsif vdate.priority > conflict.vdate.priority
             explanation.add "Yielded to vdate #{conflict.vdate.id} despite its lower priority, because other vdates depend on it; shifted from #{start} to #{conflict.finish}"
-            start = conflict.finish
+            start = conflict.finish.in location
             next
           elsif vdate.priority < conflict.vdate.priority
             explanation.add "Yielded to higher-priority vdate #{conflict.vdate.id}, shifted from #{start} to #{conflict.finish}"
-            start = conflict.finish
+            start = conflict.finish.in location
             next
           end
         end
