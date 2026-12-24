@@ -1637,7 +1637,7 @@ class VirtualDate
             return nil
           end
 
-          explanation.add "Shifted on from omitted time #{start} to #{shifted}"
+          explanation.add_step { "Shifted on from omitted time #{start} to #{shifted}" }
           start = shifted
           next
         end
@@ -1772,7 +1772,7 @@ class VirtualDate
           return nil
         end
 
-        explanation.add("Conflict unresolved; shifted forward by #{shift_span} to #{shifted}")
+        explanation.add_step { "Conflict unresolved; shifted forward by #{shift_span} to #{shifted}" }
         start = shifted
       end
     end
@@ -2079,6 +2079,27 @@ class VirtualDate
       @lines = [] of String
     end
 
+    # Appends the message the block renders, or, once the buffer is full, only
+    # counts it as dropped. For messages certain to be followed by another,
+    # which would replace this one anyway: a vdate walked past a long conflict
+    # reports hundreds of steps, and rendering them takes longer than the walk.
+    protected def add_step(& : -> String) : Nil
+      if @lines.size >= MAX_LINES
+        drop_one
+      else
+        @lines << yield
+      end
+    end
+
+    # Accounts for one more message than there is room for.
+    private def drop_one : Nil
+      # The first overflow costs two real messages: the one this replaces,
+      # and the one whose slot the notice takes. Later ones cost only the
+      # former, the notice being in place by then.
+      @dropped += @dropped.zero? ? 2 : 1
+      @lines[-2] = "... #{@dropped} message(s) dropped (limit: #{MAX_LINES})"
+    end
+
     # Appends `msg`, and returns whether the buffer still had room for it.
     #
     # Once it is full the most recent message is kept in place of the previous
@@ -2088,11 +2109,7 @@ class VirtualDate
     # over-subscription apart from a scheduling fault.
     def add(msg : String) : Bool
       if @lines.size >= MAX_LINES
-        # The first overflow costs two real messages: the one this replaces,
-        # and the one whose slot the notice takes. Later ones cost only the
-        # former, the notice being in place by then.
-        @dropped += @dropped.zero? ? 2 : 1
-        @lines[-2] = "... #{@dropped} message(s) dropped (limit: #{MAX_LINES})"
+        drop_one
         @lines[-1] = msg
         return false
       end
