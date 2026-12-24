@@ -4446,6 +4446,16 @@ describe "VirtualDate regressions from fuzzing" do
     scheduled.find!(&.vdate.same?(task)).start.should eq from + 13.hours
     task.depends_on.map(&.id).sort!.should eq ["first", "second"]
   end
+
+  it "does not clamp to begin a vdate whose on override sets begin aside" do
+    from = Time.utc 2024, 1, 1
+    vd = VirtualDate.new
+    vd.due << VirtualTime.new(hour: [8, 14], minute: 0)
+    vd.begin = from + 12.hours
+    vd.on = true
+    vd.clamp_to_begin = true
+    VirtualDate::Scheduler.new([vd]).build(from, from + 1.day).map(&.start.hour).should eq [8, 14]
+  end
 end
 
 describe "VirtualDate::VERSION" do

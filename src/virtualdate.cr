@@ -1010,7 +1010,7 @@ class VirtualDate
       # `from` does, when the vdate asks for it: an occurrence already running
       # at `#begin` then starts there, rather than being dropped for having
       # begun before it.
-      if vdate.clamp_to_begin? && (b = vdate.begin).is_a?(Time) && b > from
+      if vdate.on.nil? && vdate.clamp_to_begin? && (b = vdate.begin).is_a?(Time) && b > from
         # Its zone is only how it was written down; the rules are matched on
         # the clock of the window
         from = b.in from.location
