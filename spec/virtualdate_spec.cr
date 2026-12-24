@@ -4573,6 +4573,65 @@ describe "VirtualDate regressions from fuzzing" do
     scheduled.to_h { |entry| {entry.vdate.id, entry.start.hour} }
       .should eq({"dep" => 7, "wall" => 9, "high" => 9, "low" => 10})
   end
+
+  it "keeps staggered instances apart when something moves them" do
+    from = Time.utc 2024, 1, 1
+    at = ->(minutes : Int32) { from + minutes.minutes }
+    build = ->(vdates : Array(VirtualDate), id : String) do
+      VirtualDate::Scheduler.new(vdates).build(from, from + 1.day).select(&.vdate.id.==(id)).map(&.start)
+    end
+
+    task = VirtualDate.new "task"
+    task.due << VirtualTime.new(hour: 8, minute: 0)
+    task.duration = 1.hour
+    task.parallel = 3
+    task.stagger = 15.minutes
+    build.call([task], "task").should eq [at.call(480), at.call(495), at.call(510)]
+
+    other = VirtualDate.new "other"
+    other.due << VirtualTime.new(hour: 8, minute: 0)
+    other.duration = 2.hours
+
+    # Regression: all of them were moved to 10:00, where only one could stay --
+    # by a fixed vdate in the way
+    other.fixed = true
+    build.call([other, task], "task").should eq [at.call(600), at.call(615), at.call(630)]
+
+    # ... `max_shift` being no tighter for the later ones
+    task.max_shift = 2.hours
+    build.call([other, task], "task").should eq [at.call(600), at.call(615), at.call(630)]
+    task.max_shift = nil
+
+    # ... or by a dependency, also one that finishes in between them
+    other.flags << "other"
+    task.depends_on << other
+    build.call([other, task], "task").should eq [at.call(600), at.call(615), at.call(630)]
+    other.duration = 20.minutes
+    build.call([other, task], "task").should eq [at.call(500), at.call(515), at.call(530)]
+  end
+
+  it "keeps staggered instances apart when they are displaced and placed again" do
+    from = Time.utc 2024, 1, 1
+    task = VirtualDate.new "task"
+    task.due << VirtualTime.new(hour: 8, minute: 0)
+    task.duration = 1.hour
+    task.parallel = 3
+    task.stagger = 15.minutes
+
+    # Placed last, having a dependency
+    dep = VirtualDate.new "dep"
+    dep.due << VirtualTime.new(hour: 7, minute: 0)
+    dep.flags << "other"
+    high = VirtualDate.new "high"
+    high.due << VirtualTime.new(hour: 8, minute: 0)
+    high.duration = 2.hours
+    high.priority = 5
+    high.depends_on << dep
+
+    scheduled = VirtualDate::Scheduler.new([task, dep, high]).build(from, from + 1.day)
+    scheduled.select(&.vdate.same?(task)).map(&.start)
+      .should eq [from + 10.hours, from + 10.hours + 15.minutes, from + 10.hours + 30.minutes]
+  end
 end
 
 describe "VirtualDate::VERSION" do

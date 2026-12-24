@@ -847,19 +847,12 @@ class VirtualDate
         dependency_floor = vdate.depends_on.empty? ? nil : earliest_start_time_after_dependencies(vdate, scheduled_index)
         next if !vdate.depends_on.empty? && dependency_floor.nil?
 
-        candidates = generate_candidates(vdate, from, to, granularity, max_candidates)
+        candidates = generate_candidates(vdate, from, to, granularity, max_candidates, dependency_floor)
 
         placed = false
         rejected = false
 
         candidates.each do |candidate|
-          if dependency_floor && dependency_floor > candidate.start
-            original_start = candidate.start
-            dependency_floor = dependency_floor.in original_start.location
-            candidate = Candidate.new(vdate, dependency_floor, original_start)
-            candidate.explanation.add("Shifted from #{original_start} to #{dependency_floor} to satisfy dependency constraints")
-          end
-
           scheduled_vdate = place(candidate, agenda, horizon: to, depended_upon: depended_upon, displaced: displaced)
 
           if scheduled_vdate
@@ -913,7 +906,7 @@ class VirtualDate
       until displaced.empty? || (guard -= 1) < 0
         entry = displaced.shift
 
-        candidate = Candidate.new(entry.vdate, entry.start, entry.due)
+        candidate = Candidate.new(entry.vdate, entry.start, entry.due, entry.series)
         # The history of how the occurrence got here travels with it.
         # (`lines` is `Explanation`'s own Array getter, not `String#lines`.)
         # ameba:disable Performance/ExcessiveAllocations
@@ -1474,17 +1467,17 @@ class VirtualDate
     #
     # Does:
     # - Applies begin/end bounds and omit/shift policies (via `VirtualDate#resolve`)
+    # - Moves occurrences starting before `floor`, where dependencies finish, up to it
     # - Optionally expands each occurrence into multiple candidates (staggered / parallel vdates)
     #
     # Does not do things that happen later in `schedule_candidate`, such as:
     # - Resolve conflicts
-    # - Respect dependencies
     # - Parallelism limits
     # - Check deadlines
     # - Shift due to conflicts
     #
     # - Returns a bounded list of concrete Time values wrapped as objects
-    private def generate_candidates(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32) : Array(Candidate)
+    private def generate_candidates(vdate : VirtualDate, from : Time, to : Time, granularity : Time::Span, max_candidates : Int32, floor : Time? = nil) : Array(Candidate)
       # `max_candidates` limits what comes out, not what is looked at: with
       # occurrences that are omitted or out of bounds counted as well, enough
       # of those early in the window would hide every good one after them. So
@@ -1493,7 +1486,7 @@ class VirtualDate
 
       loop do
         bases = occurrence_starts vdate, from, to, granularity, limit
-        candidates = candidates_from bases, vdate, from, to, max_candidates
+        candidates = candidates_from bases, vdate, from, to, max_candidates, floor
         return candidates if candidates.size >= max_candidates || bases.size < limit || limit >= MAX_OCCURRENCES
 
         limit = {limit * 4, MAX_OCCURRENCES}.min
@@ -1508,7 +1501,7 @@ class VirtualDate
     # Returns the candidates that the occurrences starting at `bases` make, at
     # most `max_candidates` of them.
     # ameba:disable Metrics/CyclomaticComplexity
-    private def candidates_from(bases : Array(Time), vdate : VirtualDate, from : Time, to : Time, max_candidates : Int32) : Array(Candidate)
+    private def candidates_from(bases : Array(Time), vdate : VirtualDate, from : Time, to : Time, max_candidates : Int32, floor : Time?) : Array(Candidate)
       candidates = [] of Candidate
       seen_starts = Set(Time).new
 
@@ -1528,6 +1521,10 @@ class VirtualDate
         # Different bases can shift-resolve to the same start; schedule it once
         next unless seen_starts.add?(start)
 
+        # How far waiting for the dependencies moves the occurrence. Staggered
+        # instances all move by as much, and so stay as far apart.
+        delay = floor && floor > start ? floor - start : Time::Span.zero
+
         if (stagger = vdate.stagger) && vdate.parallel > 1
           vdate.parallel.times do |i|
             # Off the end of the calendar is past the window as well
@@ -1541,13 +1538,18 @@ class VirtualDate
             # to decide whether an occurrence exists at all.
             next if vdate.on.nil? && vdate.shift != true && vdate.omit_on?(t)
 
-            candidate = Candidate.new(vdate, t)
+            moved = offset? t, delay
+            break unless moved
+
+            candidate = Candidate.new(vdate, moved, t, start)
             candidate.explanation.add("Initial staggered candidate ##{i + 1} at #{t} (stagger=#{stagger})")
+            explain_delay candidate, t
             candidates << candidate
           end
         else
-          candidate = Candidate.new(vdate, start)
+          candidate = Candidate.new(vdate, start + delay, start)
           candidate.explanation.add("Initial candidate at #{start}")
+          explain_delay candidate, start
           candidates << candidate
         end
 
@@ -1555,6 +1557,12 @@ class VirtualDate
       end
 
       candidates
+    end
+
+    private def explain_delay(candidate : Candidate, from : Time) : Nil
+      return if candidate.start == from
+
+      candidate.explanation.add("Shifted from #{from} to #{candidate.start} to satisfy dependency constraints")
     end
 
     # Returns `time` moved by `count` times `span`, or nil where that leaves
@@ -1734,6 +1742,24 @@ class VirtualDate
           return nil
         end
 
+        # Instances staggered from one occurrence stay at least `#stagger`
+        # apart. They start out that way, but whatever moves one of them -- a
+        # conflict, an omitted time -- tends to move the next to the same spot.
+        if (series = candidate.series) && (stagger = vdate.stagger)
+          sibling = agenda.starting_within(start, stagger) { |i| i.vdate.same?(vdate) && i.series == series }
+          if sibling
+            shifted = offset? sibling.start, stagger
+            unless shifted
+              explanation.add "Rejected: shifting #{sibling.start} by #{stagger} leaves the calendar"
+              return nil
+            end
+
+            explanation.add_step { "Shifted from #{start} to #{shifted} to stay #{stagger} apart from the instance at #{sibling.start}" }
+            start = shifted
+            next
+          end
+        end
+
         # Two instances of one vdate at the very same start are one occurrence
         # counted twice, whatever `#parallel` allows for overlapping ones.
         # Several of them can converge here: occurrences before a dependency
@@ -1757,7 +1783,7 @@ class VirtualDate
 
         finish = start + duration
 
-        scheduled = Scheduled.new(vdate, start, explanation, origin: origin, due: due)
+        scheduled = Scheduled.new(vdate, start, explanation, origin: origin, due: due, series: candidate.series)
 
         if deadline_time
           if finish > deadline_time
@@ -2055,6 +2081,24 @@ class VirtualDate
         false
       end
 
+      # Returns the last occurrence the block accepts among those starting less
+      # than `span` before or after `start`.
+      def starting_within(start : Time, span : Time::Span, & : Scheduled -> Bool) : Scheduled?
+        found = nil
+        at = first_index_from start
+        while at < @by_start.size && @by_start[at].start - start < span
+          found = @by_start[at] if yield @by_start[at]
+          at += 1
+        end
+        return found if found
+
+        at = first_index_from(start) - 1
+        while at >= 0 && start - @by_start[at].start < span
+          return @by_start[at] if yield @by_start[at]
+          at -= 1
+        end
+      end
+
       private def index(entry : Scheduled) : Nil
         @placed_as[entry.object_id] = @placements
         @placements += 1
@@ -2117,7 +2161,11 @@ class VirtualDate
     # deadline is resolved against it.
     getter due : Time?
 
-    def initialize(@vdate : VirtualDate, @start : Time, @due : Time? = nil)
+    # Where this is one of several instances staggered from an occurrence, the
+    # start of that occurrence, which they all share.
+    getter series : Time?
+
+    def initialize(@vdate : VirtualDate, @start : Time, @due : Time? = nil, @series : Time? = nil)
       @explanation = VirtualDate::Explanation.new
     end
   end
@@ -2138,7 +2186,10 @@ class VirtualDate
     # unless waiting for a dependency had moved the occurrence before that.
     getter due : Time
 
-    def initialize(@vdate : VirtualDate, @start : Time, explanation : VirtualDate::Explanation? = nil, origin : Time? = nil, due : Time? = nil)
+    # See `Candidate#series`
+    getter series : Time?
+
+    def initialize(@vdate : VirtualDate, @start : Time, explanation : VirtualDate::Explanation? = nil, origin : Time? = nil, due : Time? = nil, @series : Time? = nil)
       @finish = @start + vdate.duration
       @explanation = explanation || VirtualDate::Explanation.new
       @origin = origin || @start
