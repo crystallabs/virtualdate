@@ -3980,14 +3980,14 @@ describe "VirtualDate – advanced scheduling" do
   end
 
   describe VirtualDate::YamlError do
-    it "formats with 1-based line and column in IO contexts" do
+    it "formats with the node's 1-based line and column in IO contexts" do
       node = YAML::Nodes::Scalar.new("x")
       node.start_line = 4
       node.start_column = 2
       err = VirtualDate::YamlError.new("bad", node)
 
-      err.to_s.should eq "Line 5, column 3: bad"
-      "#{err}".should eq "Line 5, column 3: bad"
+      err.to_s.should eq "Line 4, column 2: bad"
+      "#{err}".should eq "Line 4, column 2: bad"
     end
   end
 end
@@ -4392,6 +4392,13 @@ describe "VirtualDate regressions from fuzzing" do
     task.depends_on.clear
     task.depends_on_ids = ["dep"]
     VirtualDate::Scheduler.new([dep, dep, task]).build(from, from + 1.day).map(&.vdate.id).should eq ["dep", "task"]
+  end
+
+  it "reports validation errors at their actual position" do
+    yaml = "schema_version: 2\nvdates:\n  - id: a\n    id: b\n    bogus: 5\n"
+    error = expect_raises(ArgumentError) { VirtualDate::VirtualDateFile.load yaml }
+    error.message.to_s.should contain "Line 4, column 5: Duplicate key 'id' (previous definition at line 3)"
+    error.message.to_s.should contain "Line 5, column 5: Unknown key 'bogus'"
   end
 end
 

@@ -2170,8 +2170,9 @@ class VirtualDate
     getter column : Int32
 
     def initialize(@message, node : YAML::Nodes::Node)
-      @line = node.start_line + 1
-      @column = node.start_column + 1
+      # The parser counts both from 1 already
+      @line = node.start_line.to_i
+      @column = node.start_column.to_i
     end
 
     def to_s(io : IO) : Nil
@@ -2258,7 +2259,7 @@ class VirtualDate
 
           if prev = seen[key]?
             errors << YamlError.new(
-              "Duplicate key '#{key}' (previous definition at line #{prev.start_line + 1})",
+              "Duplicate key '#{key}' (previous definition at line #{prev.start_line})",
               key_node
             )
           else
