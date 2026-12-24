@@ -624,9 +624,7 @@ class VirtualDate
       when Bool
         value ? size - 1 : from
       when Range(Int32, Int32)
-        return from if value.begin < 0 || value.end < 0
-
-        last = value.exclusive? ? value.end - 1 : value.end
+        _, last = range_bounds value, size
         last < from ? from : {last, size - 1}.min
       when Array(Int32), Set(Int32)
         return from if value.any?(&.<(0))
@@ -646,6 +644,14 @@ class VirtualDate
       end
     end
 
+    # Returns the first and last value of a range over a field of `size`
+    # values, a negative bound counting from the field's end.
+    private def self.range_bounds(value : Range(Int32, Int32), size : Int32) : Tuple(Int32, Int32)
+      first = value.begin < 0 ? size + value.begin : value.begin
+      last = value.end < 0 ? size + value.end : value.end
+      {first, value.exclusive? ? last - 1 : last}
+    end
+
     # Returns whether `value` narrows a field at all.
     #
     # A rule letting every value of a field through matches for as long as the
@@ -662,8 +668,8 @@ class VirtualDate
         # nothing has no stretch to measure either way
         !value
       when Range(Int32, Int32)
-        last = value.exclusive? ? value.end - 1 : value.end
-        !(value.begin <= 0 && last >= size - 1)
+        first, last = range_bounds value, size
+        !(first <= 0 && last >= size - 1)
       when Array(Int32), Set(Int32)
         value.size < size || !(0...size).all? { |v| value.includes? v }
       else

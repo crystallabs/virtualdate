@@ -4205,6 +4205,19 @@ describe "VirtualDate regressions from fuzzing" do
     vd.due << rule << VirtualTime.new(hour: 15, minute: 0)
     vd.next_on(Time.utc(2024, 1, 15, 5)).should eq Time.utc(2024, 1, 15, 15)
   end
+
+  it "resolves negative range bounds when measuring a stretch" do
+    # Regression: -5..59 was taken for the whole hour, so the stretch ran on
+    # to 12:59 and the occurrences at 9:55 through 12:55 were lost
+    vd = VirtualDate.new "a"
+    vd.due << VirtualTime.new(hour: 8..12, minute: -5..59)
+    day = Time.utc 2024, 1, 1
+    vd.next_on(day + 8.hours + 56.minutes).should eq day + 9.hours + 55.minutes
+    VirtualDate::Scheduler.new([vd]).build(day, day + 1.day).map(&.start.hour).should eq [8, 9, 10, 11, 12]
+
+    rule = VirtualTime.new(minute: 30..-1)
+    VirtualDate::MatchRun.block_end(rule, day + 40.minutes).should eq day + 1.hour - 1.nanosecond
+  end
 end
 
 describe "VirtualDate::VERSION" do
